@@ -629,6 +629,7 @@ $('setupForm').addEventListener('submit',async e=>{
 
 /* ------------------------- Datos de tarifas ------------------------- */
 let ALL=[], MOD='log';
+const ton=(a,b)=>a==null&&b==null?'—':b==null||b>=1000?`${nf.format(a??0)} toneladas o más`:`${nf.format(a??0)} – ${nf.format(b)} toneladas`;
 function build(){
   const dc=D.dict,en=D.enc,nu=D.num,hoy=today(),propio=String(CFG.proveedor_propio||''); ALL=[];
   for(let i=0;i<D.n;i++){
@@ -636,7 +637,8 @@ function build(){
     if(r.vh&&r.vh<hoy) continue;
     r.O=(r.co&&r.co!==r.o)?r.o+' · '+r.co:r.o;
     r.Dd=(r.dd&&r.dd!==r.d)?r.d+' · '+r.dd:r.d;
-    r.own=!r.pv||r.pv===propio;               // sin código de proveedor = se asume propio
+    r.own=!r.pv||r.pv===propio;
+    r.ton=ton(r.rmin,r.rmax);               // sin código de proveedor = se asume propio
     ALL.push(r);
   }
 }
@@ -714,10 +716,10 @@ function answer(){
   const head=rows.length===1?`Encontré <b>1 tarifa</b>${deops}:`:`Encontré <b>${rows.length} tarifas</b>${deops}. Flete entre <b class="num">${fmt.format(min.fl)}</b> y <b class="num">${fmt.format(max.fl)}</b>:`;
   const cards=rows.slice(0,30).map(r=>`
     <div class="rcard">
-      <div class="rtop"><div><div class="veh">${esc(r.ve)}</div><span class="pill">${esc(r.op)}</span>${r.lic==='SI'?' <span class="pill">Licitada</span>':''}</div>
+      <div class="rtop"><div><div class="veh">${esc(r.ve)}${r.sc?` <small class="note" style="font-weight:600">${esc(r.sc)}</small>`:''}</div><span class="pill">${esc(r.op)}</span>${r.lic==='SI'?' <span class="pill">Licitada</span>':''}</div>
         <div style="text-align:right"><div class="price num">${fmt.format(r.fl)}<small>${esc(D.unidad||'')}</small></div><div class="note"${MOD==='gen'?' style="font-weight:700;color:var(--fg)"':''}>${esc(r.tr||'')}</div></div></div>
       <div class="kv">
-        <div><span>Configuración SICETAC</span><b>${esc(r.sc||'—')}</b></div>
+        <div><span>Tonelaje</span><b class="num">${esc(r.ton)}</b></div>
         <div><span>Distancia</span><b class="num">${r.km!=null?nf.format(r.km)+' km':'—'}</b></div>
         <div><span>Origen</span>${esc(r.co||r.o||'—')}</div>
         <div><span>${r.cl?'Cliente':'Destino'}</span>${esc(r.cl||r.cd||r.d||'—')}</div>
@@ -745,7 +747,7 @@ $('swap').onclick=()=>{
 };
 
 /* ------------------------- Tabla de tarifas ------------------------- */
-const COLS=[['op','Operación'],['o','Ciudad origen'],['co','Origen'],['d','Ciudad destino'],['cl','Cliente / sucursal'],['m','Material'],['ve','Tipología'],['sc','SICETAC'],['km','Km',1],['fl','Flete',1,1],['tr','Operador'],['vh','Vigente hasta']];
+const COLS=[['op','Operación'],['o','Ciudad origen'],['co','Origen'],['d','Ciudad destino'],['cl','Cliente / sucursal'],['m','Material'],['ve','Tipología'],['ton','Tonelaje'],['sc','SICETAC'],['km','Km',1],['fl','Flete',1,1],['tr','Operador'],['vh','Vigente hasta']];
 let sortK='fl',sortDir=1,page=0;const PS=50;
 function fillSel(id,k,label){const s=$(id),cur=s.value;s.innerHTML=`<option value="">${label}: todos</option>`+uniq(ALL,k).map(o=>`<option>${esc(o[0])}</option>`).join('');s.value=cur;}
 function sel(id,v){$(id).value=v||'';}
