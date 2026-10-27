@@ -725,6 +725,7 @@ function answer(){
         <div><span>${r.cl?'Cliente':'Destino'}</span>${esc(r.cl||r.cd||r.d||'—')}</div>
         <div><span>Descargue incluido</span>${esc(r.dsc||'—')}</div>
         <div><span>Vigencia</span><b class="num">${esc(r.vd)} → ${esc(r.vh)}</b></div>
+        ${r.ob?`<div style="grid-column:1/-1"><span>Observaciones</span>${esc(r.ob)}</div>`:''}
       </div>
     </div>`).join('');
   const more=rows.length>30?`<p class="note">Mostrando 30 de ${rows.length}.${CAN[PROF].includes('tab')?' Vea el detalle completo en la pestaña Tarifas.':''}</p>`:'';
@@ -747,7 +748,7 @@ $('swap').onclick=()=>{
 };
 
 /* ------------------------- Tabla de tarifas ------------------------- */
-const COLS=[['op','Operación'],['o','Ciudad origen'],['co','Origen'],['d','Ciudad destino'],['cl','Cliente / sucursal'],['m','Material'],['ve','Tipología'],['ton','Tonelaje'],['sc','SICETAC'],['km','Km',1],['fl','Flete',1,1],['tr','Operador'],['vh','Vigente hasta']];
+const COLS=[['op','Operación'],['o','Ciudad origen'],['co','Origen'],['d','Ciudad destino'],['cl','Cliente / sucursal'],['m','Material'],['ve','Tipología'],['ton','Tonelaje'],['sc','SICETAC'],['km','Km',1],['fl','Flete',1,1],['tr','Operador'],['vh','Vigente hasta'],['ob','Observaciones']];
 let sortK='fl',sortDir=1,page=0;const PS=50;
 function fillSel(id,k,label){const s=$(id),cur=s.value;s.innerHTML=`<option value="">${label}: todos</option>`+uniq(ALL,k).map(o=>`<option>${esc(o[0])}</option>`).join('');s.value=cur;}
 function sel(id,v){$(id).value=v||'';}
@@ -762,7 +763,7 @@ function initTab(){
 }
 function renderTab(){
   const f={op:$('f-op').value,o:$('f-o').value,d:$('f-d').value,m:$('f-m').value,ve:$('f-ve').value,tr:$('f-tr').value},q=norm($('f-q').value);
-  let rows=ALL.filter(r=>Object.entries(f).every(([k,v])=>!v||r[k]===v)&&(!q||norm([r.o,r.co,r.d,r.cl,r.cd,r.tr].join(' ')).includes(q)));
+  let rows=ALL.filter(r=>Object.entries(f).every(([k,v])=>!v||r[k]===v)&&(!q||norm([r.o,r.co,r.d,r.cl,r.cd,r.tr,r.ob].join(' ')).includes(q)));
   rows.sort((a,b)=>{const x=a[sortK],y=b[sortK];return (typeof x==='number'||typeof y==='number'?((x??-1)-(y??-1)):String(x).localeCompare(String(y),'es'))*sortDir;});
   const fl=rows.map(r=>r.fl).filter(v=>v!=null);
   $('k1').textContent=nf.format(rows.length);
