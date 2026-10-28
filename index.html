@@ -206,6 +206,7 @@ tbody tr:hover{background:var(--lav-25)}
 .pay div{display:flex;flex-direction:column;gap:1px}
 .pay span{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--fg-2)}
 .pay b{font-size:16px;font-variant-numeric:tabular-nums}
+.pay .pay-note{flex-basis:100%;flex-direction:row;font-size:12px;color:var(--fg-2);font-style:italic;padding-top:4px;border-top:1px dashed color-mix(in srgb,var(--green) 40%,transparent)}
 .mod-pill{display:inline-block;font-size:11px;font-weight:700;padding:2px 9px;border-radius:999px;background:var(--green-25);margin-left:8px;vertical-align:middle;letter-spacing:.03em}
 .usr-form{display:grid;gap:12px}
 .usr-form .row2{display:flex;gap:8px}
@@ -723,7 +724,7 @@ function answer(){
     <div class="rcard">
       <div class="rtop"><div><div class="veh">${esc(r.ve)}${r.sc?` <small class="note" style="font-weight:600">${esc(r.sc)}</small>`:''}</div><span class="pill">${esc(r.op)}</span>${r.lic==='SI'?' <span class="pill">Licitada</span>':''}</div>
         <div style="text-align:right"><div class="price num">${fmt.format(r.fl)}<small>${esc(D.unidad||'')}</small></div><div class="note"${MOD==='gen'?' style="font-weight:700;color:var(--fg)"':''}>${esc(r.tr||'')}</div></div></div>
-      ${r.ft!=null?`<div class="pay"><div><span>Pago al transportador</span><b>${fmt.format(r.ft)}</b></div><div><span>Intermediación${r.pi!=null?' ('+nf.format(Math.abs(r.pi))+' %)':''}</span><b>${r.vi!=null?fmt.format(r.vi):'—'}</b></div></div>`:''}
+      ${r.ft!=null?`<div class="pay"><div><span>Pago al transportador</span><b>${fmt.format(r.ft)}</b></div><div><span>Intermediación${r.pi!=null?' ('+nf.format(Math.abs(r.pi))+' %)':''}</span><b>${r.vi!=null?fmt.format(r.vi):'—'}${!r.own?' *':''}</b></div>${!r.own?`<div class="pay-note">* Intermediación sujeta a validación: se aplica ${r.pi!=null?nf.format(Math.abs(r.pi))+' %':'un porcentaje'} predeterminado para operadores distintos a ${esc(CFG.nombre_propio||'Logitrans')}.</div>`:''}</div>`:''}
       <div class="kv">
         <div><span>Tonelaje</span><b class="num">${esc(r.ton)}</b></div>
         <div><span>Distancia</span><b class="num">${r.km!=null?nf.format(r.km)+' km':'—'}</b></div>
