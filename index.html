@@ -210,6 +210,8 @@ tbody tr:hover{background:var(--lav-25)}
 .pay span{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--fg-2)}
 .pay b{font-size:16px;font-variant-numeric:tabular-nums}
 .pay .pay-note{flex-basis:100%;flex-direction:row;font-size:12px;color:var(--fg-2);font-style:italic;padding-top:4px;border-top:1px dashed color-mix(in srgb,var(--green) 40%,transparent)}
+.pay.sic{background:color-mix(in srgb,#2F6BDB 12%,transparent);border-color:color-mix(in srgb,#2F6BDB 40%,transparent);margin-top:8px}
+.pay small{font-size:12px;color:var(--fg-2);align-self:center}
 .mod-pill{display:inline-block;font-size:11px;font-weight:700;padding:2px 9px;border-radius:999px;background:var(--green-25);margin-left:8px;vertical-align:middle;letter-spacing:.03em}
 .usr-form{display:grid;gap:12px}
 .usr-form .row2{display:flex;gap:8px}
@@ -290,7 +292,7 @@ dialog .btns{display:flex;flex-direction:row-reverse;gap:8px;justify-content:fle
     <div class="stripes"><i></i><i></i><i></i><i></i></div>
     <nav class="tabs" role="tablist">
       <button role="tab" id="t-log" aria-selected="true" data-v="log">Fletes Logitrans</button>
-      <button role="tab" id="t-gen" aria-selected="false" data-v="gen">Fletes Otros Opl</button>
+      <button role="tab" id="t-gen" aria-selected="false" data-v="gen">Fletes Otros OPL</button>
       <button role="tab" id="t-tab" aria-selected="false" data-v="tab">Tarifas</button>
       <button role="tab" id="t-bi" aria-selected="false" data-v="bi">Indicadores</button>
       <button role="tab" id="t-usr" aria-selected="false" data-v="usr">Usuarios</button>
@@ -638,6 +640,10 @@ $('setupForm').addEventListener('submit',async e=>{
 
 /* ------------------------- Datos de tarifas ------------------------- */
 let ALL=[], MOD='log';
+// Ruta SICETAC: columna SICETAC = SI y valor SICETAC (VALOR_TON) mayor que cero
+const sicOk=r=>/^S/i.test(r.sic||'');
+const sicVal=r=>r.st>0?fmt.format(r.st):'<span style="font-size:13px;font-weight:600">Sin valor registrado</span>';
+const difSic=r=>{if(!(r.fl>0&&r.st>0))return '';const p=(r.fl/r.st-1)*100;return `<small>El flete está ${Math.abs(p)<0.05?'igual al':nf.format(Math.abs(Math.round(p*10)/10))+' % '+(p>0?'por encima del':'por debajo del')} SICETAC</small>`;};
 const OPS={'Producto terminado':'Venta','Producto terminado · PF':'Venta · PF','Producto terminado · OL':'Venta · OL','Materia prima':'Compra materia prima'};
 const ton=(a,b)=>a==null&&b==null?'—':b==null||b>=1000?`${nf.format(a??0)} toneladas o más`:`${nf.format(a??0)} – ${nf.format(b)} toneladas`;
 function build(){
@@ -649,6 +655,7 @@ function build(){
     r.Dd=(r.dd&&r.dd!==r.d)?r.d+' · '+r.dd:r.d;
     r.own=hasPv?r.pv===propio:true;           // datos antiguos sin columna de proveedor = todo propio
     r.ton=ton(r.rmin,r.rmax);
+    r.stv=sicOk(r)&&r.st>0?r.st:null;
     r.op=OPS[r.op]||r.op;               // sin código de proveedor = se asume propio
     ALL.push(r);
   }
@@ -657,7 +664,7 @@ function build(){
 function setMod(m){
   MOD=m; ROWS=m==='log'?ALL.filter(r=>r.own):ALL;
   const ops=new Set(ROWS.map(r=>r.tr).filter(Boolean)).size;
-  $('chatTitle').innerHTML=m==='log'?`Fletes ${esc(CFG.nombre_propio||'Logitrans')}`:'Fletes General<span class="mod-pill">Todos los operadores</span>';
+  $('chatTitle').innerHTML=m==='log'?`Fletes ${esc(CFG.nombre_propio||'Logitrans')}`:'Fletes Otros OPL<span class="mod-pill">Todos los operadores</span>';
   $('srcNote').textContent=`${nf.format(ROWS.length)} tarifas${m==='gen'?` · ${ops} operador${ops===1?'':'es'}`:''} · actualizado ${D.act}`;
   restart();
 }
@@ -723,7 +730,7 @@ $('cform').addEventListener('submit',e=>{
 function pick(v){const s=STEPS[step];Q[s.k]=v;say(`<span class="k">${s.label}</span>${esc(lbl(v))}`,'u');step++;ask();}
 function answer(){
   const rows=sub().sort((a,b)=>(a.fl??0)-(b.fl??0)), min=rows[0], max=rows[rows.length-1];
-  track('consulta',{mod:MOD==='log'?'Logitrans':'General',o:lbl(Q.O),d:lbl(Q.Dd),m:Q.m,op:lbl(Q.op||'*'),ve:lbl(Q.ve||'*'),r:rows.length,fmin:min&&min.fl,fmax:max&&max.fl});
+  track('consulta',{mod:MOD==='log'?'Logitrans':'Otros OPL',o:lbl(Q.O),d:lbl(Q.Dd),m:Q.m,op:lbl(Q.op||'*'),ve:lbl(Q.ve||'*'),r:rows.length,fmin:min&&min.fl,fmax:max&&max.fl});
   const nops=new Set(rows.map(r=>r.tr)).size, deops=MOD==='gen'?` de <b>${nops} operador${nops===1?'':'es'}</b>`:'';
   const head=rows.length===1?`Encontré <b>1 tarifa</b>${deops}:`:`Encontré <b>${rows.length} tarifas</b>${deops}. Flete entre <b class="num">${fmt.format(min.fl)}</b> y <b class="num">${fmt.format(max.fl)}</b>:`;
   const cards=rows.slice(0,30).map(r=>`
@@ -731,6 +738,9 @@ function answer(){
       <div class="rtop"><div><div class="veh">${esc(r.ve)}${r.sc?` <small class="note" style="font-weight:600">${esc(r.sc)}</small>`:''}</div><span class="pill">${esc(r.op)}</span>${r.lic==='SI'?' <span class="pill">Licitada</span>':''}</div>
         <div style="text-align:right"><div class="price num">${fmt.format(r.fl)}<small>${esc(D.unidad||'')}</small></div><div class="note"${MOD==='gen'?' style="font-weight:700;color:var(--fg)"':''}>${esc(r.tr||'')}</div></div></div>
       ${r.own&&r.ft!=null?`<div class="pay"><div><span>Pago al transportador</span><b>${fmt.format(r.ft)}</b></div><div><span>Intermediación${r.pi!=null?' ('+nf.format(Math.abs(r.pi))+' %)':''}</span><b>${r.vi!=null?fmt.format(r.vi):'—'}</b></div></div>`:''}
+      ${sicOk(r)?(r.own
+        ?`<div class="pay sic"><div><span>Ruta SICETAC · Flete SICETAC</span><b>${sicVal(r)}</b></div>${difSic(r)}</div>`
+        :`<div class="pay"><div><span>Flete SICETAC</span><b>${sicVal(r)}</b></div>${difSic(r)}</div>`):''}
       <div class="kv">
         <div><span>Tonelaje</span><b class="num">${esc(r.ton)}</b></div>
         <div><span>Distancia</span><b class="num">${r.km!=null?nf.format(r.km)+' km':'—'}</b></div>
@@ -761,7 +771,7 @@ $('swap').onclick=()=>{
 };
 
 /* ------------------------- Tabla de tarifas ------------------------- */
-const COLS=[['op','Tipo de operación'],['o','Ciudad origen'],['co','Origen'],['d','Ciudad destino'],['cl','Cliente / sucursal'],['m','Tipo de producto'],['ve','Tipo de vehículo'],['ton','Tonelaje'],['sc','SICETAC'],['km','Km',1],['fl','Flete',1,1],['ft','Pago transportador',1,1],['pi','% Interm.',1],['vi','Intermediación',1,1],['tr','Operador'],['vh','Vigente hasta'],['ob','Observaciones']];
+const COLS=[['op','Tipo de operación'],['o','Ciudad origen'],['co','Origen'],['d','Ciudad destino'],['cl','Cliente / sucursal'],['m','Tipo de producto'],['ve','Tipo de vehículo'],['ton','Tonelaje'],['sc','SICETAC'],['km','Km',1],['fl','Flete',1,1],['stv','Flete SICETAC',1,1],['ft','Pago transportador',1,1],['pi','% Interm.',1],['vi','Intermediación',1,1],['tr','Operador'],['vh','Vigente hasta'],['ob','Observaciones']];
 let sortK='fl',sortDir=1,page=0;const PS=50;
 function fillSel(id,k,label){const s=$(id),cur=s.value;s.innerHTML=`<option value="">${label}: todos</option>`+uniq(ALL,k).map(o=>`<option>${esc(o[0])}</option>`).join('');s.value=cur;}
 function sel(id,v){$(id).value=v||'';}
