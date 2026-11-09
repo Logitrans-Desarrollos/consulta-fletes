@@ -677,6 +677,7 @@ const STEPS=[
   {k:'m',label:'Tipo de producto',ask:'¿Qué tipo de producto? (empacado, granel, mortero, cal…)'},
   {k:'op',label:'Tipo de operación',ask:'¿Qué tipo de operación? (venta, transferencia, compra…)',opt:true,all:'Ver todas las operaciones'},
   {k:'ve',label:'Tipo de vehículo',ask:'¿Qué tipo de vehículo? Puede ver todos.',opt:true,all:'Ver todos los vehículos'},
+  {k:'tr',label:'Operador',ask:'¿De qué operador? Puede compararlos todos.',opt:true,all:'Ver todos los operadores',only:'gen'},
 ];
 const CITY={O:'o',Dd:'d'};
 let Q={}, step=0, opts=[];
@@ -685,11 +686,14 @@ function sub(){return ROWS.filter(r=>STEPS.every(s=>match(r,s)));}
 const lbl=v=>v==='*'?'Todos':(v&&v[0]==='@'?v.slice(1)+' (todas las ubicaciones)':v);
 const inCity=(o,c)=>o===c||o.startsWith(c+' · ');
 function say(html,who){const d=document.createElement('div');d.className='b'+(who==='u'?' u':'');d.innerHTML=html;$('clog').appendChild(d);$('clog').scrollTop=1e9;return d;}
-function renderRoute(){$('route').innerHTML=STEPS.map(s=>`<div><span>${s.label}</span><b>${Q[s.k]?esc(lbl(Q[s.k])):'—'}</b></div>`).join('');}
+const stepOn=s=>!s.only||s.only===MOD;
+function renderRoute(){$('route').innerHTML=STEPS.filter(stepOn).map(s=>`<div><span>${s.label}</span><b>${Q[s.k]?esc(lbl(Q[s.k])):'—'}</b></div>`).join('');}
 function ask(){
   renderRoute();
   if(step>=STEPS.length) return answer();
-  const s=STEPS[step]; opts=uniq(sub(),s.k);
+  const s=STEPS[step];
+  if(!stepOn(s)){Q[s.k]='*';step++;return ask();}
+  opts=uniq(sub(),s.k);
   if(s.opt&&!opts.length){Q[s.k]='*';step++;return ask();}
   if(opts.length===1){Q[s.k]=opts[0][0];say(`<span class="k">${s.label}</span>Solo hay una opción para esta ruta: <b>${esc(opts[0][0])}</b>.`);step++;return ask();}
   say(`${s.ask} <span class="note">(${opts.length} opciones)</span>`);
@@ -730,7 +734,7 @@ $('cform').addEventListener('submit',e=>{
 function pick(v){const s=STEPS[step];Q[s.k]=v;say(`<span class="k">${s.label}</span>${esc(lbl(v))}`,'u');step++;ask();}
 function answer(){
   const rows=sub().sort((a,b)=>(a.fl??0)-(b.fl??0)), min=rows[0], max=rows[rows.length-1];
-  track('consulta',{mod:MOD==='log'?'Logitrans':'Otros OPL',o:lbl(Q.O),d:lbl(Q.Dd),m:Q.m,op:lbl(Q.op||'*'),ve:lbl(Q.ve||'*'),r:rows.length,fmin:min&&min.fl,fmax:max&&max.fl});
+  track('consulta',{mod:MOD==='log'?'Logitrans':'Otros OPL',o:lbl(Q.O),d:lbl(Q.Dd),m:Q.m,op:lbl(Q.op||'*'),ve:lbl(Q.ve||'*'),opr:MOD==='gen'?lbl(Q.tr||'*'):'',r:rows.length,fmin:min&&min.fl,fmax:max&&max.fl});
   const nops=new Set(rows.map(r=>r.tr)).size, deops=MOD==='gen'?` de <b>${nops} operador${nops===1?'':'es'}</b>`:'';
   const head=rows.length===1?`Encontré <b>1 tarifa</b>${deops}:`:`Encontré <b>${rows.length} tarifas</b>${deops}. Flete entre <b class="num">${fmt.format(min.fl)}</b> y <b class="num">${fmt.format(max.fl)}</b>:`;
   const cards=rows.slice(0,30).map(r=>`
@@ -746,17 +750,18 @@ function answer(){
         <div><span>Distancia</span><b class="num">${r.km!=null?nf.format(r.km)+' km':'—'}</b></div>
         <div><span>Origen</span>${esc(r.co||r.o||'—')}</div>
         <div><span>${r.cl?'Cliente':'Destino'}</span>${esc(r.cl||r.cd||r.d||'—')}</div>
-        <div><span>Descargue incluido</span>${esc(r.dsc||'—')}</div>
+        <div><span>Descargue incluido</span>${esc(r.dsc||'—')}${r.cp!=null?`<span style="margin-top:8px">Compensado</span>${esc(r.cp||'—')}`:''}</div>
         <div><span>Vigencia</span><b class="num">${esc(r.vd)} → ${esc(r.vh)}</b></div>
         ${r.ob?`<div style="grid-column:1/-1"><span>Observaciones</span>${esc(r.ob)}</div>`:''}
       </div>
     </div>`).join('');
   const more=rows.length>30?`<p class="note">Mostrando 30 de ${rows.length}.${CAN[PROF].includes('tab')?' Vea el detalle completo en la pestaña Tarifas.':''}</p>`:'';
   const d=say(`${head}<div class="res" style="margin-top:10px">${cards}</div>${more}`); d.style.maxWidth='100%';
-  $('chips').innerHTML=`<button class="chip" type="button" id="again">Nueva consulta</button><button class="chip" type="button" id="chgD">Cambiar destino</button><button class="chip" type="button" id="chgM">Cambiar producto</button><button class="chip" type="button" id="toTab">Ver en tabla</button>`;
+  $('chips').innerHTML=`<button class="chip" type="button" id="again">Nueva consulta</button><button class="chip" type="button" id="chgD">Cambiar destino</button><button class="chip" type="button" id="chgM">Cambiar producto</button>${MOD==='gen'?'<button class="chip" type="button" id="chgT">Cambiar operador</button>':''}<button class="chip" type="button" id="toTab">Ver en tabla</button>`;
   $('again').onclick=restart;
-  $('chgD').onclick=()=>{delete Q.Dd;delete Q.m;delete Q.op;delete Q.ve;step=1;ask();};
-  $('chgM').onclick=()=>{delete Q.m;delete Q.op;delete Q.ve;step=2;ask();};
+  $('chgD').onclick=()=>{delete Q.Dd;delete Q.m;delete Q.op;delete Q.ve;delete Q.tr;step=1;ask();};
+  $('chgM').onclick=()=>{delete Q.m;delete Q.op;delete Q.ve;delete Q.tr;step=2;ask();};
+  if($('chgT')) $('chgT').onclick=()=>{delete Q.tr;step=STEPS.findIndex(s=>s.k==='tr');ask();};
   $('toTab').hidden=!CAN[PROF].includes('tab');
   $('toTab').onclick=()=>{show('tab');sel('f-o',min.o);sel('f-d',min.d);sel('f-m',Q.m);sel('f-op',!Q.op||Q.op==='*'?'':Q.op);sel('f-ve',Q.ve==='*'?'':Q.ve);sel('f-tr',MOD==='log'?min.tr:'');renderTab();};
   $('cin').placeholder='Escriba “nueva” para otra consulta';
