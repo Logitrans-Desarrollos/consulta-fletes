@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://*.auth0.com https://*.workers.dev; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <title>Consulta de Fletes Logitrans</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -254,7 +256,7 @@ dialog .btns{display:flex;flex-direction:row-reverse;gap:8px;justify-content:fle
     </div>
     <div style="display:flex;gap:14px;align-items:stretch;height:56px">
       <div class="stripes"><i></i><i></i><i></i><i></i></div>
-      <small style="align-self:end">Datos protegidos con cifrado AES-256.<br>Se abren solo con su PIN.</small>
+      <small style="align-self:end">Acceso solo para personas autorizadas.<br>Ingreso con su correo y un código de un solo uso.</small>
     </div>
   </aside>
   <div class="l-main">
@@ -262,27 +264,15 @@ dialog .btns{display:flex;flex-direction:row-reverse;gap:8px;justify-content:fle
       <h2 class="setup-h" style="text-align:center;margin:0 0 4px">Consulta de fletes</h2>
       <p class="note" id="boot">Cargando…</p>
       <form class="l-form" id="loginForm" autocomplete="off" hidden>
-        <label class="f" for="u">Cédula<input class="inp mono" id="u" name="u" inputmode="numeric" autocomplete="username" placeholder="Sin puntos ni espacios" required></label>
-        <label class="f" for="p">PIN<input class="inp pin" id="p" name="p" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="10" autocomplete="current-password" required></label>
-        <label class="chk" for="rem"><input type="checkbox" id="rem" checked> Recordar este dispositivo por 12 horas</label>
-        <button class="btn" id="go" type="submit">Ingresar</button>
+        <p class="note" style="margin:0">Le enviaremos un código a su correo. Solo pueden ingresar los correos que el administrador haya habilitado.</p>
+        <label class="chk" for="rem"><input type="checkbox" id="rem" checked> Recordar este dispositivo</label>
+        <button class="btn" id="go" type="submit">Ingresar con mi correo</button>
         <div class="msg" id="lmsg" role="alert"></div>
-        <p class="note">Ingrese con su número de cédula y el PIN que le asignaron.</p>
-      </form>
-      <form class="l-form" id="setupForm" autocomplete="off" hidden>
-        <div><h2 class="setup-h">Configuración inicial</h2>
-          <p class="note">Todavía no hay usuarios. Cree la cuenta de administrador. Este formulario solo aparece mientras la lista de usuarios esté vacía.</p></div>
-        <label class="f">Cédula<input class="inp mono" id="s-u" inputmode="numeric" required></label>
-        <label class="f">Nombre<input class="inp" id="s-n" required></label>
-        <label class="f">PIN (4 a 10 dígitos)<input class="inp pin" id="s-p" type="password" inputmode="numeric" maxlength="10" required></label>
-        <label class="f">Repita el PIN<input class="inp pin" id="s-p2" type="password" inputmode="numeric" maxlength="10" required></label>
-        <label class="f">Clave de datos<input class="inp mono" id="s-k" placeholder="La misma del secret de Databricks" required></label>
-        <label class="f">Token de GitHub<input class="inp mono" id="s-t" type="password" placeholder="github_pat_…" required></label>
-        <button class="btn" id="s-go" type="submit">Crear administrador</button>
-        <div class="msg" id="s-msg" role="alert"></div>
+        <p class="note">Use “Recordar” solo en equipos personales.</p>
       </form>
     </div>
   </div>
+</section>
 </section>
 
 <!-- ============ APP ============ -->
@@ -370,9 +360,8 @@ dialog .btns{display:flex;flex-direction:row-reverse;gap:8px;justify-content:fle
         <div class="panel"><h3>Búsquedas sin coincidencia</h3><p class="note" style="margin:-4px 0 8px">Lo que la gente escribe y no encuentra: posibles rutas o materiales sin tarifa.</p><div class="rank" id="biMiss"></div></div>
         <div class="panel"><h3>Uso por hora del día</h3><div id="biHora"></div></div>
         <div class="panel"><h3>Uso por día de la semana</h3><div id="biDow"></div></div>
-        <div class="panel"><h3>Intentos de ingreso fallidos</h3><div class="rank" id="biFail"></div></div>
+        <div class="panel"><h3>Intentos de ingreso fallidos</h3><p class="note" style="margin:0">Ahora los registra Auth0: <i>Monitoring → Logs</i> (filtre por “Failed Login”). Auth0 bloquea automáticamente los ataques de fuerza bruta.</p></div>
         <div class="panel"><h3>Módulos, dispositivos y perfiles</h3><div class="rank" id="biDev"></div></div>
-        <div class="panel wide" id="biIdleP" hidden><h3>Personas sin ingresos en el periodo</h3><div class="rank" id="biIdle"></div></div>
       </div>
       <div class="panel" style="margin-top:16px"><h3>Actividad reciente</h3>
         <div class="tbl"><table><thead><tr><th>Fecha y hora</th><th>Persona</th><th>Evento</th><th>Detalle</th></tr></thead><tbody id="biRecent"></tbody></table></div></div>
@@ -380,38 +369,37 @@ dialog .btns{display:flex;flex-direction:row-reverse;gap:8px;justify-content:fle
 
     <!-- Usuarios -->
     <div id="v-usr" hidden>
-      <div class="sec-h"><h2>Usuarios y accesos</h2><p>Solo el administrador ve esta sección.</p></div>
-      <div class="pend" id="pend" hidden><b id="pendTxt"></b><button class="btn ghost sm" id="discard" type="button">Descartar</button><button class="btn sm" id="save" type="button">Guardar y publicar</button></div>
+      <div class="sec-h"><h2>Usuarios y accesos</h2><p>Solo el administrador ve esta sección. Los cambios se guardan directo en Auth0.</p></div>
       <div class="msg" id="umsg" role="alert"></div><div class="ok-msg" id="uok" role="status"></div>
       <div class="usr-grid">
         <div class="usr-col">
-        <div class="panel"><h3>Agregar persona</h3>
-          <form class="usr-form" id="addForm" autocomplete="off">
-            <label class="f">Cédula<input class="inp mono" id="a-c" inputmode="numeric" required></label>
-            <label class="f">Nombre<input class="inp" id="a-n" required></label>
-            <label class="f">Perfil<select class="inp" id="a-p"></select></label>
-            <label class="f">PIN<span class="row2"><input class="inp mono" id="a-pin" inputmode="numeric" maxlength="10" required><button class="btn ghost sm" id="a-gen" type="button">Generar</button></span></label>
-            <button class="btn" type="submit">Agregar</button>
-            <p class="note" id="perfDesc"></p>
-          </form>
-        </div>
-        <div class="panel"><h3>Carga masiva</h3>
-          <div class="usr-form">
-            <p class="note" style="margin:0">Excel o CSV, por ejemplo la BD SARLAFT. Se usan la cédula y el nombre; el perfil y el PIN son opcionales. Las cédulas que ya existen se omiten.</p>
-            <input type="file" id="bulkFile" accept=".xlsx,.xls,.csv">
-            <label class="f">Perfil por defecto<select class="inp" id="bulkPerf"></select></label>
-            <div class="bulk-map" id="bulkMap"></div>
-            <div class="note" id="bulkPrev"></div>
-            <div class="prog" id="bulkBar" hidden><i></i></div>
-            <button class="btn" id="bulkGo" type="button" disabled>Crear accesos</button>
-            <div class="msg" id="bulkMsg"></div>
+          <div class="panel"><h3>Agregar persona</h3>
+            <form class="usr-form" id="addForm" autocomplete="off">
+              <label class="f">Correo<input class="inp mono" id="a-e" type="email" required placeholder="persona@empresa.com"></label>
+              <label class="f">Nombre<input class="inp" id="a-n" required></label>
+              <label class="f">Perfil<select class="inp" id="a-p"><option>Consulta</option><option>Profesional</option></select></label>
+              <button class="btn" type="submit" id="a-go">Agregar</button>
+              <p class="note" id="perfDesc"></p>
+              <p class="note" style="margin:0">La persona entra en esta página con <b>Ingresar con mi correo</b>: recibe un código en ese correo. No hay contraseña que entregar.</p>
+            </form>
+          </div>
+          <div class="panel"><h3>Carga masiva</h3>
+            <div class="usr-form">
+              <p class="note" style="margin:0">Copie desde Excel tres columnas: <b>correo</b>, <b>nombre</b> y <b>perfil</b> (Consulta o Profesional), y péguelas aquí. Una persona por línea. Si falta el perfil se usa el de abajo. Los correos que ya existen se actualizan.</p>
+              <textarea class="inp mono" id="bulkTxt" rows="7" placeholder="ana@empresa.com&#9;Ana Pérez&#9;Consulta"></textarea>
+              <label class="f">Perfil por defecto<select class="inp" id="bulkPerf"><option>Consulta</option><option>Profesional</option></select></label>
+              <div class="note" id="bulkPrev"></div>
+              <div class="prog" id="bulkBar" hidden><i></i></div>
+              <button class="btn" id="bulkGo" type="button" disabled>Crear accesos</button>
+              <div class="msg" id="bulkMsg"></div>
+            </div>
           </div>
         </div>
-        </div>
         <div class="panel">
-          <div class="sec-h" style="margin-bottom:10px"><h3 style="margin:0">Personas</h3><span style="display:flex;gap:8px;flex-wrap:wrap"><input class="inp" id="u-q" placeholder="Buscar" style="padding:7px 10px;font-size:14px;width:180px"><button class="btn ghost sm" id="u-csv" type="button">Exportar</button></span></div>
-          <div class="tbl"><table><thead><tr><th>Cédula</th><th>Nombre</th><th>Perfil</th><th>Estado</th><th>Último cambio</th><th></th></tr></thead><tbody id="usrBody"></tbody></table></div>
+          <div class="sec-h" style="margin-bottom:10px"><h3 style="margin:0">Personas</h3><span style="display:flex;gap:8px;flex-wrap:wrap"><input class="inp" id="u-q" placeholder="Buscar" style="padding:7px 10px;font-size:14px;width:180px"><button class="btn ghost sm" id="u-ref" type="button">Actualizar</button><button class="btn ghost sm" id="u-csv" type="button">Exportar</button></span></div>
+          <div class="tbl"><table><thead><tr><th>Correo</th><th>Nombre</th><th>Perfil</th><th>Estado</th><th>Último ingreso</th><th></th></tr></thead><tbody id="usrBody"></tbody></table></div>
           <p class="note" id="usrInfo"></p>
+          <p class="note">Los administradores se gestionan solo en el panel de Auth0. Un cambio de perfil o un bloqueo aplica en el siguiente ingreso de la persona (máximo 1 hora).</p>
         </div>
       </div>
     </div>
@@ -420,675 +408,6 @@ dialog .btns{display:flex;flex-direction:row-reverse;gap:8px;justify-content:fle
 
 <dialog id="dlg"><form method="dialog" id="dlgForm"></form></dialog>
 
-<script>
-/* =====================================================================
-   Consulta de Fletes Logitrans
-   - data/usuarios.json       claves envueltas por usuario (cédula + PIN)
-   - data/fletes.enc.json     tarifas cifradas (las publica Databricks)
-   - data/directorio.enc.json lista de personas (solo la abre el administrador)
-   - config.json              repositorio y registro central de uso
-   ===================================================================== */
-const SKEY='lgt_session_v2', LKEY='lgt_log_v2', QKEY='lgt_evq_v1', FKEY='lgt_fail_v1', GKEY='lgt_gh_v1';
-const ls={get(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}},del(k){try{localStorage.removeItem(k)}catch(e){}}};
-const $=id=>document.getElementById(id);
-const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const fmt=new Intl.NumberFormat('es-CO',{style:'currency',currency:'COP',maximumFractionDigits:0});
-const nf=new Intl.NumberFormat('es-CO');
-const norm=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
-const te=new TextEncoder(), td=new TextDecoder();
-const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
-const tob64=buf=>{const a=buf instanceof Uint8Array?buf:new Uint8Array(buf);let s='';for(let i=0;i<a.length;i+=0x8000)s+=String.fromCharCode.apply(null,a.subarray(i,i+0x8000));return btoa(s);};
-const today=()=>new Date().toLocaleDateString('en-CA');
-const PERFILES={
-  Administrador:'Todo: fletes Logitrans y general, tarifas, indicadores y gestión de usuarios.',
-  Profesional:'Fletes Logitrans y general, tarifas e indicadores de uso.',
-  Consulta:'Fletes Logitrans y general (solo el asistente).'};
-// Qué ve cada perfil. Para que "Consulta" no vea Fletes General, quite 'gen' de su lista.
-const CAN={Administrador:['log','gen','tab','bi','usr'],Profesional:['log','gen','tab','bi'],Consulta:['log','gen']};
-const VIEWS=['log','gen','tab','bi','usr'];
-const DEV=/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)?'Móvil':'Escritorio';
-
-let CFG={repo:{},registro:{},proveedor_propio:'1000000001',nombre_propio:'Logitrans'}, UJ=null, USER=null, NAME='', PROF='Consulta', KEYS={}, D=null, ROWS=[];
-
-// Desactiva service workers de versiones anteriores de la página
-if('serviceWorker' in navigator) navigator.serviceWorker.getRegistrations().then(rs=>rs.forEach(r=>r.unregister())).catch(()=>{});
-
-/* ------------------------- Cripto ------------------------- */
-async function sha256hex(s){const h=await crypto.subtle.digest('SHA-256',te.encode(s));return [...new Uint8Array(h)].map(b=>b.toString(16).padStart(2,'0')).join('');}
-const uid=c=>sha256hex('lgt:'+c);
-async function kek(c,pin,salt,it){
-  const base=await crypto.subtle.importKey('raw',te.encode(c+':'+pin),'PBKDF2',false,['deriveKey']);
-  return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt,iterations:it},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
-}
-const aesKey=(raw,use)=>crypto.subtle.importKey('raw',typeof raw==='string'?b64(raw):raw,'AES-GCM',false,use);
-async function aesEnc(key,bytes){const iv=crypto.getRandomValues(new Uint8Array(12));return {iv:tob64(iv),ct:tob64(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,bytes))};}
-async function aesDec(key,iv,ct){return new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:b64(iv)},key,b64(ct)));}
-async function gunzipText(bytes){return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();}
-async function wrapUser(c,pin,payload){
-  const salt=crypto.getRandomValues(new Uint8Array(16)), it=(UJ&&UJ.it)||600000;
-  const k=await kek(c,pin,salt,it); const e=await aesEnc(k,te.encode(JSON.stringify(payload)));
-  return {salt:tob64(salt),iv:e.iv,k:e.ct};
-}
-async function unwrapUser(c,pin){
-  const w=UJ.users[await uid(c)]; if(!w) throw new Error('nouser');
-  const k=await kek(c,pin,b64(w.salt),UJ.it||600000);
-  return JSON.parse(td.decode(await aesDec(k,w.iv,w.k)));
-}
-const genPin=()=>String(crypto.getRandomValues(new Uint32Array(1))[0]%900000+100000);
-
-/* ------------------------- Archivos ------------------------- */
-async function getJSON(path,opt){
-  const r=await fetch(path+(path.includes('?')?'&':'?')+'v='+Date.now(),{cache:'no-store'});
-  if(!r.ok){ if(opt&&opt.optional&&r.status===404) return null; throw new Error(`${path}: ${r.status}`); }
-  return r.json();
-}
-async function loadData(){
-  const f=await getJSON('data/fletes.enc.json');
-  const gz=await aesDec(await aesKey(KEYS.k,['decrypt']),f.iv,f.ct);
-  D=JSON.parse(await gunzipText(gz)); D.act=f.act||'';
-}
-async function loadDir(){
-  if(!KEYS.a) return null;
-  const f=await getJSON('data/directorio.enc.json',{optional:true});
-  if(!f) return [];
-  return JSON.parse(td.decode(await aesDec(await aesKey(KEYS.a,['decrypt']),f.iv,f.ct)));
-}
-
-/* ------------------------- GitHub (solo administrador) ------------------------- */
-async function ghToken(force){
-  if(!force){const s=ls.get(GKEY); if(s&&KEYS.a){try{return td.decode(await aesDec(await aesKey(KEYS.a,['decrypt']),s.iv,s.ct));}catch(e){ls.del(GKEY);}}}
-  const r=await modal('Token de GitHub',`<p class="note" style="margin:0">Se necesita para publicar los cambios en el repositorio <b>${esc(CFG.repo.owner)}/${esc(CFG.repo.name)}</b>. Debe tener permiso <i>Contents: Read and write</i>.</p>
-    <label class="f">Token<input class="inp mono" name="t" type="password" required placeholder="github_pat_…"></label>
-    <label class="chk"><input type="checkbox" name="rem" checked> Recordar en este dispositivo (cifrado)</label>`,'Continuar');
-  if(!r) return null;
-  if(r.rem&&KEYS.a) ls.set(GKEY,await aesEnc(await aesKey(KEYS.a,['encrypt']),te.encode(r.t.trim())));
-  return r.t.trim();
-}
-async function ghCommit(token,files,msg){
-  const api=`${CFG.repo.api||'https://api.github.com'}/repos/${CFG.repo.owner}/${CFG.repo.name}`, br=CFG.repo.branch||'main';
-  const h={Authorization:`Bearer ${token}`,Accept:'application/vnd.github+json','Content-Type':'application/json'};
-  const j=async r=>{if(!r.ok){const t=await r.text();const e=new Error(r.status===401?'Token de GitHub inválido o vencido.':r.status===403||r.status===404?'El token no tiene permiso de escritura sobre el repositorio.':`GitHub ${r.status}: ${t.slice(0,160)}`);e.status=r.status;throw e;}return r.json();};
-  for(let i=0;i<3;i++){
-    const head=(await j(await fetch(`${api}/git/ref/heads/${br}`,{headers:h,cache:'no-store'}))).object.sha;
-    const base=(await j(await fetch(`${api}/git/commits/${head}`,{headers:h}))).tree.sha;
-    const tree=await j(await fetch(`${api}/git/trees`,{method:'POST',headers:h,body:JSON.stringify({base_tree:base,tree:files.map(f=>({path:f.path,mode:'100644',type:'blob',content:f.content}))})}));
-    const c=await j(await fetch(`${api}/git/commits`,{method:'POST',headers:h,body:JSON.stringify({message:msg,tree:tree.sha,parents:[head]})}));
-    const r=await fetch(`${api}/git/refs/heads/${br}`,{method:'PATCH',headers:h,body:JSON.stringify({sha:c.sha})});
-    if(r.ok) return c; if(r.status!==422) await j(r);
-  }
-  throw new Error('Otro cambio se publicó al mismo tiempo. Intente de nuevo.');
-}
-
-/* ------------------------- Registro de uso ------------------------- */
-let SESS=null;
-async function sessKey(){
-  if(SESS) return SESS;
-  const raw=crypto.getRandomValues(new Uint8Array(32)); let w=null;
-  if(UJ&&UJ.bi_pub){const pub=await crypto.subtle.importKey('spki',b64(UJ.bi_pub),{name:'RSA-OAEP',hash:'SHA-256'},false,['encrypt']);w=tob64(await crypto.subtle.encrypt({name:'RSA-OAEP'},pub,raw));}
-  SESS={key:await aesKey(raw,['encrypt']),w}; return SESS;
-}
-const central=()=>!!(CFG.registro&&CFG.registro.url&&UJ&&UJ.bi_pub);
-async function track(e,data){
-  const ev=Object.assign({t:new Date().toISOString(),e,c:USER||'',n:NAME||'',p:USER?PROF:'',dev:DEV},data||{});
-  const loc=ls.get(LKEY)||[]; loc.unshift(ev); ls.set(LKEY,loc.slice(0,500));
-  if(!central()) return;
-  try{
-    const s=await sessKey(); const x=await aesEnc(s.key,te.encode(JSON.stringify(ev)));
-    const q=ls.get(QKEY)||[];
-    q.push({PartitionKey:ev.t.slice(0,7),RowKey:String(9999999999999-Date.now()).padStart(13,'0')+'_'+Math.random().toString(36).slice(2,8),w:s.w,iv:x.iv,ct:x.ct});
-    ls.set(QKEY,q.slice(-300)); flush();
-  }catch(err){console.warn('registro',err);}
-}
-let flushing=false;
-async function flush(){
-  if(flushing||!central()) return; flushing=true;
-  try{let q=ls.get(QKEY)||[];
-    while(q.length){await AZ.add(q[0]);q.shift();ls.set(QKEY,q);}
-  }catch(e){console.warn('registro pendiente',e);}finally{flushing=false;}
-}
-const AZ={ // Azure Table Storage con SAS (permisos: agregar y leer)
-  hdr:{Accept:'application/json;odata=nometadata','x-ms-version':'2019-02-02'},
-  async add(ent){
-    const r=await fetch(CFG.registro.url,{method:'POST',headers:Object.assign({'Content-Type':'application/json',Prefer:'return-no-content'},this.hdr),body:JSON.stringify(ent)});
-    if(!r.ok&&r.status!==409) throw new Error('registro '+r.status);
-  },
-  async query(desdeMes){
-    const out=[]; let npk=null,nrk=null;
-    for(let i=0;i<500;i++){
-      const u=new URL(CFG.registro.url); u.pathname=u.pathname.replace(/\/$/,'')+'()';
-      let qs=u.search;
-      if(desdeMes) qs+=`&$filter=${encodeURIComponent(`PartitionKey ge '${desdeMes}'`)}`;
-      if(npk) qs+=`&NextPartitionKey=${encodeURIComponent(npk)}`+(nrk?`&NextRowKey=${encodeURIComponent(nrk)}`:'');
-      const r=await fetch(u.origin+u.pathname+qs,{headers:this.hdr,cache:'no-store'});
-      if(!r.ok) throw new Error('No se pudo leer el registro central ('+r.status+').');
-      out.push(...(await r.json()).value);
-      npk=r.headers.get('x-ms-continuation-NextPartitionKey'); nrk=r.headers.get('x-ms-continuation-NextRowKey');
-      if(!npk) break;
-    }
-    return out;
-  }
-};
-
-/* ------------------------- Arranque e ingreso ------------------------- */
-async function init(){
-  try{
-    CFG=Object.assign(CFG,await getJSON('config.json',{optional:true})||{});
-    UJ=await getJSON('data/usuarios.json');
-  }catch(e){$('boot').textContent='No se pudo cargar la página. Revise su conexión e intente de nuevo.';return;}
-  $('boot').hidden=true;
-  if(!UJ.users||!Object.keys(UJ.users).length){$('setupForm').hidden=false;return;}
-  $('loginForm').hidden=false;
-  await resume();
-}
-async function startSession(c,w,remember,ev){
-  USER=c;NAME=w.n||c;PROF=CAN[w.p]?w.p:'Consulta';KEYS={k:w.k,a:w.a||null,b:w.b||null};SESS=null;
-  await loadData();
-  if(remember){const x=UJ.users[await uid(c)];ls.set(SKEY,{u:c,w,s:x&&x.salt,exp:Date.now()+12*3600e3});} else ls.del(SKEY);
-  if(ev) track(ev.e,ev.d);
-  start();
-}
-$('loginForm').addEventListener('submit',async e=>{
-  e.preventDefault();
-  const f=ls.get(FKEY)||{n:0,until:0};
-  if(Date.now()<f.until){$('lmsg').textContent=`Demasiados intentos. Espere ${Math.ceil((f.until-Date.now())/1000)} s.`;return;}
-  const user=$('u').value.replace(/\D/g,''), pin=$('p').value.trim();
-  $('go').disabled=true;$('lmsg').textContent='';
-  let w;
-  try{w=await unwrapUser(user,pin);}catch(err){
-    f.n=(f.n||0)+1;if(f.n>=5){f.until=Date.now()+60e3;f.n=0;}ls.set(FKEY,f);
-    track('fallido',{c:user,r:err.message==='nouser'?'Cédula no registrada':'PIN incorrecto'});
-    $('lmsg').textContent='Cédula o PIN incorrecto. Revise los datos e intente de nuevo.';$('p').value='';$('p').focus();$('go').disabled=false;return;
-  }
-  try{ls.del(FKEY);await startSession(user,w,$('rem').checked,{e:'ingreso',d:{r:$('rem').checked?'Dispositivo recordado':'Sin recordar'}});}
-  catch(err){$('lmsg').textContent='Ingresó, pero no se pudieron abrir las tarifas: '+err.message;}
-  finally{$('go').disabled=false;}
-});
-async function resume(){
-  const s=ls.get(SKEY);
-  if(!s) return;
-  if(s.exp<Date.now()){ls.del(SKEY);return;}
-  const cur=UJ.users[await uid(s.u)];
-  if(!cur||cur.salt!==s.s){ls.del(SKEY);return;} // usuario retirado o con PIN/perfil cambiado
-  try{await startSession(s.u,s.w,true,{e:'reingreso',d:{}});}catch(e){ls.del(SKEY);USER=null;}
-}
-$('logout').addEventListener('click',()=>{track('salida');ls.del(SKEY);USER=null;NAME='';D=null;KEYS={};DIR=null;EV=null;PROF='Consulta';$('app').hidden=true;$('login').hidden=false;$('p').value='';});
-
-/* Configuración inicial: crea el administrador y las llaves */
-$('setupForm').addEventListener('submit',async e=>{
-  e.preventDefault(); const m=$('s-msg'); m.textContent='';
-  const c=$('s-u').value.replace(/\D/g,''), n=$('s-n').value.trim(), p=$('s-p').value.trim(), k=$('s-k').value.trim(), t=$('s-t').value.trim();
-  if(!/^\d{4,10}$/.test(p)) return m.textContent='El PIN debe tener entre 4 y 10 dígitos.';
-  if(p!==$('s-p2').value.trim()) return m.textContent='Los PIN no coinciden.';
-  $('s-go').disabled=true;
-  try{
-    KEYS={k};
-    try{await loadData();}catch(err){throw new Error('La clave de datos no abre data/fletes.enc.json. Verifique que sea la misma del secret de Databricks.');}
-    const adm=tob64(crypto.getRandomValues(new Uint8Array(32)));
-    const kp=await crypto.subtle.generateKey({name:'RSA-OAEP',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['encrypt','decrypt']);
-    const pub=tob64(await crypto.subtle.exportKey('spki',kp.publicKey)), priv=tob64(await crypto.subtle.exportKey('pkcs8',kp.privateKey));
-    KEYS={k,a:adm,b:priv};
-    UJ={v:1,it:600000,bi_pub:pub,users:{}};
-    UJ.users[await uid(c)]=await wrapUser(c,p,{k,n,p:'Administrador',a:adm,b:priv});
-    DIR=[{c,n,p:'Administrador',act:true,f:today(),m:today()}];
-    await ghCommit(t,[{path:'data/usuarios.json',content:JSON.stringify(UJ,null,1)},{path:'data/directorio.enc.json',content:JSON.stringify(await encDir(DIR))}],'usuarios: configuración inicial');
-    ls.set(GKEY,await aesEnc(await aesKey(adm,['encrypt']),te.encode(t)));
-    $('setupForm').hidden=true;$('loginForm').hidden=false;
-    await startSession(c,{k,n,p:'Administrador',a:adm,b:priv},true,{e:'ingreso',d:{r:'Configuración inicial'}});
-  }catch(err){m.textContent=err.message;KEYS={};}
-  finally{$('s-go').disabled=false;}
-});
-
-/* ------------------------- Datos de tarifas ------------------------- */
-let ALL=[], MOD='log';
-// Ruta SICETAC: columna SICETAC = SI y valor SICETAC (VALOR_TON) mayor que cero
-const sicOk=r=>/^S/i.test(r.sic||'');
-const sicVal=r=>r.st>0?fmt.format(r.st):'<span style="font-size:13px;font-weight:600">Sin valor registrado</span>';
-const difSic=r=>{if(!(r.fl>0&&r.st>0))return '';const p=(r.fl/r.st-1)*100;return `<small>El flete está ${Math.abs(p)<0.05?'igual al':nf.format(Math.abs(Math.round(p*10)/10))+' % '+(p>0?'por encima del':'por debajo del')} SICETAC</small>`;};
-const OPS={'Producto terminado':'Venta','Producto terminado · PF':'Venta · PF','Producto terminado · OL':'Venta · OL','Materia prima':'Compra materia prima'};
-const ton=(a,b)=>a==null&&b==null?'—':b==null||b>=1000?`${nf.format(a??0)} toneladas o más`:`${nf.format(a??0)} – ${nf.format(b)} toneladas`;
-function build(){
-  const dc=D.dict,en=D.enc,nu=D.num,hoy=today(),propio=String(CFG.proveedor_propio||''),hasPv=!!(dc.pv&&dc.pv.some(Boolean)); ALL=[];
-  for(let i=0;i<D.n;i++){
-    const r={}; for(const k in en) r[k]=dc[k][en[k][i]]; for(const k in nu) r[k]=nu[k][i];
-    if(r.vh&&r.vh<hoy) continue;
-    r.O=(r.co&&r.co!==r.o)?r.o+' · '+r.co:r.o;
-    r.Dd=(r.dd&&r.dd!==r.d)?r.d+' · '+r.dd:r.d;
-    r.own=hasPv?r.pv===propio:true;           // datos antiguos sin columna de proveedor = todo propio
-    r.ton=ton(r.rmin,r.rmax);
-    r.stv=sicOk(r)&&r.st>0?r.st:null;
-    r.op=OPS[r.op]||r.op;               // sin código de proveedor = se asume propio
-    ALL.push(r);
-  }
-}
-// Módulo "log": solo el proveedor propio · Módulo "gen": todos los operadores
-function setMod(m){
-  MOD=m; ROWS=m==='log'?ALL.filter(r=>r.own):ALL;
-  const ops=new Set(ROWS.map(r=>r.tr).filter(Boolean)).size;
-  $('chatTitle').innerHTML=m==='log'?`Fletes ${esc(CFG.nombre_propio||'Logitrans')}`:'Fletes Otros OPL<span class="mod-pill">Todos los operadores</span>';
-  $('srcNote').textContent=`${nf.format(ROWS.length)} tarifas${m==='gen'?` · ${ops} operador${ops===1?'':'es'}`:''} · actualizado ${D.act}`;
-  restart();
-}
-const uniq=(rows,k)=>{const m=new Map();rows.forEach(r=>m.set(r[k],(m.get(r[k])||0)+1));return [...m.entries()].filter(e=>e[0]).sort((a,b)=>a[0].localeCompare(b[0],'es'));};
-
-/* ------------------------- Asistente ------------------------- */
-const STEPS=[
-  {k:'O',label:'Origen',ask:'¿Desde dónde sale la carga? Escriba la ciudad (ej. Medellín, Jerusalén) o la sucursal (ej. Planta Rioclaro).'},
-  {k:'Dd',label:'Destino',ask:'¿A dónde va? Escriba la ciudad, la sucursal o el cliente.'},
-  {k:'m',label:'Tipo de producto',ask:'¿Qué tipo de producto? (empacado, granel, mortero, cal…)'},
-  {k:'op',label:'Tipo de operación',ask:'¿Qué tipo de operación? (venta, transferencia, compra…)',opt:true,all:'Ver todas las operaciones'},
-  {k:'ve',label:'Tipo de vehículo',ask:'¿Qué tipo de vehículo? Puede ver todos.',opt:true,all:'Ver todos los vehículos'},
-  {k:'tr',label:'Operador',ask:'¿De qué operador? Puede compararlos todos.',opt:true,all:'Ver todos los operadores',only:'gen'},
-];
-const CITY={O:'o',Dd:'d'};
-let Q={}, step=0, opts=[];
-function match(r,s){const v=Q[s.k]; if(!v||v==='*') return true; if(v[0]==='@'&&CITY[s.k]) return r[CITY[s.k]]===v.slice(1); return r[s.k]===v;}
-function sub(){return ROWS.filter(r=>STEPS.every(s=>match(r,s)));}
-const lbl=v=>v==='*'?'Todos':(v&&v[0]==='@'?v.slice(1)+' (todas las ubicaciones)':v);
-const inCity=(o,c)=>o===c||o.startsWith(c+' · ');
-function say(html,who){const d=document.createElement('div');d.className='b'+(who==='u'?' u':'');d.innerHTML=html;$('clog').appendChild(d);$('clog').scrollTop=1e9;return d;}
-const stepOn=s=>!s.only||s.only===MOD;
-function renderRoute(){$('route').innerHTML=STEPS.filter(stepOn).map(s=>`<div><span>${s.label}</span><b>${Q[s.k]?esc(lbl(Q[s.k])):'—'}</b></div>`).join('');}
-function ask(){
-  renderRoute();
-  if(step>=STEPS.length) return answer();
-  const s=STEPS[step];
-  if(!stepOn(s)){Q[s.k]='*';step++;return ask();}
-  opts=uniq(sub(),s.k);
-  if(s.opt&&!opts.length){Q[s.k]='*';step++;return ask();}
-  if(opts.length===1){Q[s.k]=opts[0][0];say(`<span class="k">${s.label}</span>Solo hay una opción para esta ruta: <b>${esc(opts[0][0])}</b>.`);step++;return ask();}
-  say(`${s.ask} <span class="note">(${opts.length} opciones)</span>`);
-  $('cin').value='';$('cin').placeholder=`Escriba el ${s.label.toLowerCase()} o elija abajo…`;
-  drawChips('');
-}
-function cityChips(f){
-  const ck=CITY[(STEPS[step]||{}).k]; if(!ck||!f) return '';
-  const m=new Map(); sub().forEach(r=>{const c=r[ck]; if(c&&norm(c).includes(f)) m.set(c,(m.get(c)||0)+1);});
-  return [...m.entries()].filter(([c])=>opts.filter(o=>inCity(o[0],c)).length>1).slice(0,6)
-    .map(([c,n])=>`<button class="chip alt" type="button" data-v="@${esc(c)}">Toda la ciudad: ${esc(c)}<em>${n}</em></button>`).join('');
-}
-function drawChips(filter){
-  const s=STEPS[step]; if(!s){$('chips').innerHTML='';return;}
-  const f=norm(filter), list=opts.filter(o=>!f||norm(o[0]).includes(f)), cc=cityChips(f);
-  let html=cc+list.slice(0,80).map(o=>`<button class="chip" type="button" data-v="${esc(o[0])}">${esc(o[0])}<em>${o[1]}</em></button>`).join('');
-  if(s.opt) html=`<button class="chip alt" type="button" data-v="*">${esc(s.all||'Ver todos')}</button>`+html;
-  if(list.length>80) html+=`<span class="note" style="align-self:center">+${list.length-80} más, siga escribiendo…</span>`;
-  if(!list.length&&!cc) html=`<span class="note">No hay ${s.label.toLowerCase()} que coincida con “${esc(filter)}”.</span>`;
-  $('chips').innerHTML=html;
-}
-$('chips').addEventListener('click',e=>{const b=e.target.closest('.chip');if(b&&b.dataset.v!==undefined) pick(b.dataset.v);});
-$('cin').addEventListener('input',e=>drawChips(e.target.value));
-$('cform').addEventListener('submit',e=>{
-  e.preventDefault(); const v=$('cin').value.trim(); if(!v) return;
-  if(step>=STEPS.length){restart();return;}
-  const f=norm(v), s=STEPS[step];
-  if(s.opt&&/todo/.test(f)) return pick('*');
-  const exact=opts.find(o=>norm(o[0])===f); if(exact) return pick(exact[0]);
-  const ck=CITY[s.k];
-  if(ck){const c=[...new Set(sub().map(r=>r[ck]))].find(x=>norm(x)===f);
-    if(c){const inC=opts.filter(o=>inCity(o[0],c)); if(inC.length) return pick(inC.length>1?'@'+c:inC[0][0]);}}
-  const m=opts.filter(o=>norm(o[0]).includes(f));
-  if(m.length===1) pick(m[0][0]);
-  else if(!m.length){say(esc(v),'u');say(`No encuentro “${esc(v)}” como ${s.label.toLowerCase()} disponible. Elija una de las opciones.`);track('sin_resultado',{s:s.label,q:v,o:Q.O?lbl(Q.O):''});$('cin').value='';drawChips('');}
-  else drawChips(v);
-});
-function pick(v){const s=STEPS[step];Q[s.k]=v;say(`<span class="k">${s.label}</span>${esc(lbl(v))}`,'u');step++;ask();}
-function answer(){
-  const rows=sub().sort((a,b)=>(a.fl??0)-(b.fl??0)), min=rows[0], max=rows[rows.length-1];
-  track('consulta',{mod:MOD==='log'?'Logitrans':'Otros OPL',o:lbl(Q.O),d:lbl(Q.Dd),m:Q.m,op:lbl(Q.op||'*'),ve:lbl(Q.ve||'*'),opr:MOD==='gen'?lbl(Q.tr||'*'):'',r:rows.length,fmin:min&&min.fl,fmax:max&&max.fl});
-  const nops=new Set(rows.map(r=>r.tr)).size, deops=MOD==='gen'?` de <b>${nops} operador${nops===1?'':'es'}</b>`:'';
-  const head=rows.length===1?`Encontré <b>1 tarifa</b>${deops}:`:`Encontré <b>${rows.length} tarifas</b>${deops}. Flete entre <b class="num">${fmt.format(min.fl)}</b> y <b class="num">${fmt.format(max.fl)}</b>:`;
-  const cards=rows.slice(0,30).map(r=>`
-    <div class="rcard">
-      <div class="rtop"><div><div class="veh">${esc(r.ve)}${r.sc?` <small class="note" style="font-weight:600">${esc(r.sc)}</small>`:''}</div><span class="pill">${esc(r.op)}</span>${r.lic==='SI'?' <span class="pill">Licitada</span>':''}</div>
-        <div style="text-align:right"><div class="price num">${fmt.format(r.fl)}<small>${esc(D.unidad||'')}</small></div><div class="note"${MOD==='gen'?' style="font-weight:700;color:var(--fg)"':''}>${esc(r.tr||'')}</div></div></div>
-      ${r.own&&r.ft!=null?`<div class="pay"><div><span>Pago al transportador</span><b>${fmt.format(r.ft)}</b></div><div><span>Intermediación${r.pi!=null?' ('+nf.format(Math.abs(r.pi))+' %)':''}</span><b>${r.vi!=null?fmt.format(r.vi):'—'}</b></div></div>`:''}
-      ${sicOk(r)?(r.own
-        ?`<div class="pay sic"><div><span>Ruta SICETAC · Flete SICETAC</span><b>${sicVal(r)}</b></div>${difSic(r)}</div>`
-        :`<div class="pay"><div><span>Flete SICETAC</span><b>${sicVal(r)}</b></div>${difSic(r)}</div>`):''}
-      <div class="kv">
-        <div><span>Tonelaje</span><b class="num">${esc(r.ton)}</b></div>
-        <div><span>Distancia</span><b class="num">${r.km!=null?nf.format(r.km)+' km':'—'}</b></div>
-        <div><span>Origen</span>${esc(r.co||r.o||'—')}</div>
-        <div><span>${r.cl?'Cliente':'Destino'}</span>${esc(r.cl||r.cd||r.d||'—')}</div>
-        <div><span>Descargue incluido</span>${esc(r.dsc||'—')}${r.cp!=null?`<span style="margin-top:8px">Compensado</span>${esc(r.cp||'—')}`:''}</div>
-        <div><span>Vigencia</span><b class="num">${esc(r.vd)} → ${esc(r.vh)}</b></div>
-        ${r.ob?`<div style="grid-column:1/-1"><span>Observaciones</span>${esc(r.ob)}</div>`:''}
-      </div>
-    </div>`).join('');
-  const more=rows.length>30?`<p class="note">Mostrando 30 de ${rows.length}.${CAN[PROF].includes('tab')?' Vea el detalle completo en la pestaña Tarifas.':''}</p>`:'';
-  const d=say(`${head}<div class="res" style="margin-top:10px">${cards}</div>${more}`); d.style.maxWidth='100%';
-  $('chips').innerHTML=`<button class="chip" type="button" id="again">Nueva consulta</button><button class="chip" type="button" id="chgD">Cambiar destino</button><button class="chip" type="button" id="chgM">Cambiar producto</button>${MOD==='gen'?'<button class="chip" type="button" id="chgT">Cambiar operador</button>':''}<button class="chip" type="button" id="toTab">Ver en tabla</button>`;
-  $('again').onclick=restart;
-  $('chgD').onclick=()=>{delete Q.Dd;delete Q.m;delete Q.op;delete Q.ve;delete Q.tr;step=1;ask();};
-  $('chgM').onclick=()=>{delete Q.m;delete Q.op;delete Q.ve;delete Q.tr;step=2;ask();};
-  if($('chgT')) $('chgT').onclick=()=>{delete Q.tr;step=STEPS.findIndex(s=>s.k==='tr');ask();};
-  $('toTab').hidden=!CAN[PROF].includes('tab');
-  $('toTab').onclick=()=>{show('tab');sel('f-o',min.o);sel('f-d',min.d);sel('f-m',Q.m);sel('f-op',!Q.op||Q.op==='*'?'':Q.op);sel('f-ve',Q.ve==='*'?'':Q.ve);sel('f-tr',MOD==='log'?min.tr:'');renderTab();};
-  $('cin').placeholder='Escriba “nueva” para otra consulta';
-}
-function restart(){Q={};step=0;$('clog').innerHTML='';say(`Hola, <b>${esc((NAME||USER).split(' ')[0])}</b>. Le ayudo a encontrar el valor del flete. Elija las opciones o escriba para filtrarlas.`);ask();}
-$('restart').onclick=restart;
-$('swap').onclick=()=>{
-  if(!Q.O||!Q.Dd){say('Primero elija origen y destino para poder invertir la ruta.');return;}
-  const o=Q.O,d=Q.Dd;Q={O:d,Dd:o};say(`<span class="k">Ruta invertida</span>${esc(lbl(d))} → ${esc(lbl(o))}`,'u');
-  if(!sub().length){say('No hay tarifas para la ruta inversa. Empecemos de nuevo.');Q={};step=0;return ask();}
-  step=2;ask();
-};
-
-/* ------------------------- Tabla de tarifas ------------------------- */
-const COLS=[['op','Tipo de operación'],['o','Ciudad origen'],['co','Origen'],['d','Ciudad destino'],['cl','Cliente / sucursal'],['m','Tipo de producto'],['ve','Tipo de vehículo'],['ton','Tonelaje'],['sc','SICETAC'],['km','Km',1],['fl','Flete',1,1],['stv','Flete SICETAC',1,1],['ft','Pago transportador',1,1],['pi','% Interm.',1],['vi','Intermediación',1,1],['tr','Operador'],['vh','Vigente hasta'],['ob','Observaciones']];
-let sortK='fl',sortDir=1,page=0;const PS=50;
-function fillSel(id,k,label){const s=$(id),cur=s.value;s.innerHTML=`<option value="">${label}: todos</option>`+uniq(ALL,k).map(o=>`<option>${esc(o[0])}</option>`).join('');s.value=cur;}
-function sel(id,v){$(id).value=v||'';}
-function initTab(){
-  fillSel('f-op','op','Tipo de operación');fillSel('f-o','o','Ciudad origen');fillSel('f-d','d','Ciudad destino');fillSel('f-m','m','Tipo de producto');fillSel('f-ve','ve','Tipo de vehículo');fillSel('f-tr','tr','Operador');
-  $('thead').innerHTML=COLS.map(c=>`<th data-k="${c[0]}" class="${c[2]?'r':''}">${c[1]}</th>`).join('');
-  $('thead').onclick=e=>{const k=e.target.dataset.k;if(!k)return;sortDir=sortK===k?-sortDir:1;sortK=k;renderTab();};
-  ['f-op','f-o','f-d','f-m','f-ve','f-tr'].forEach(id=>$(id).onchange=()=>{page=0;renderTab();});
-  $('f-q').oninput=()=>{page=0;renderTab();};
-  $('prev').onclick=()=>{page=Math.max(0,page-1);renderTab();};
-  $('next').onclick=()=>{page++;renderTab();};
-}
-function renderTab(){
-  const f={op:$('f-op').value,o:$('f-o').value,d:$('f-d').value,m:$('f-m').value,ve:$('f-ve').value,tr:$('f-tr').value},q=norm($('f-q').value);
-  let rows=ALL.filter(r=>Object.entries(f).every(([k,v])=>!v||r[k]===v)&&(!q||norm([r.o,r.co,r.d,r.cl,r.cd,r.tr,r.ob].join(' ')).includes(q)));
-  rows.sort((a,b)=>{const x=a[sortK],y=b[sortK];return (typeof x==='number'||typeof y==='number'?((x??-1)-(y??-1)):String(x).localeCompare(String(y),'es'))*sortDir;});
-  const fl=rows.map(r=>r.fl).filter(v=>v!=null);
-  $('k1').textContent=nf.format(rows.length);
-  $('k2').textContent=nf.format(new Set(rows.map(r=>r.o+'>'+r.d)).size);
-  $('k3').textContent=fl.length?fmt.format(fl.reduce((a,b)=>a+b,0)/fl.length):'–';
-  $('k4').textContent=fl.length?fmt.format(Math.max(...fl)):'–';
-  const pages=Math.max(1,Math.ceil(rows.length/PS));page=Math.min(page,pages-1);
-  $('tbody').innerHTML=rows.slice(page*PS,page*PS+PS).map(r=>'<tr>'+COLS.map(c=>{let v=r[c[0]];
-    if(c[0]==='cl') v=r.cl||r.cd; if(!r.own&&(c[0]==='ft'||c[0]==='vi'||c[0]==='pi')) v=null; if(c[3]&&v!=null) v=fmt.format(v); else if(c[0]==='km'&&v!=null) v=nf.format(v);
-    return `<td class="${c[2]?'r num':''}">${esc(v??'—')}</td>`}).join('')+'</tr>').join('')||`<tr><td colspan="${COLS.length}">No hay tarifas con estos filtros.</td></tr>`;
-  $('pinfo').textContent=`Página ${page+1} de ${pages} · ${nf.format(rows.length)} tarifas`;
-  $('prev').disabled=page===0;$('next').disabled=page>=pages-1;
-  [...$('thead').children].forEach(th=>th.textContent=COLS.find(c=>c[0]===th.dataset.k)[1]+(th.dataset.k===sortK?(sortDir>0?' ▲':' ▼'):''));
-}
-
-/* ------------------------- Indicadores (BI) ------------------------- */
-let EV=null, biDays=30;
-const EVN={ingreso:'Ingreso',reingreso:'Reingreso',fallido:'Intento fallido',consulta:'Consulta',sin_resultado:'Sin coincidencia',salida:'Salida'};
-async function loadEvents(){
-  if(!central()) return (ls.get(LKEY)||[]);
-  let desde=''; if(biDays){const d=new Date(Date.now()-biDays*864e5);desde=d.toISOString().slice(0,7);}
-  const ents=await AZ.query(desde);
-  const priv=await crypto.subtle.importKey('pkcs8',b64(KEYS.b),{name:'RSA-OAEP',hash:'SHA-256'},false,['decrypt']);
-  const cache=new Map(), out=[];
-  for(const x of ents){
-    try{
-      if(!x.w) continue;
-      let k=cache.get(x.w);
-      if(!k){k=await aesKey(new Uint8Array(await crypto.subtle.decrypt({name:'RSA-OAEP'},priv,b64(x.w))),['decrypt']);cache.set(x.w,k);}
-      out.push(JSON.parse(td.decode(await aesDec(k,x.iv,x.ct))));
-    }catch(e){/* registro dañado o ajeno: se ignora */}
-  }
-  return out.sort((a,b)=>a.t<b.t?1:-1);
-}
-async function biLoad(){
-  $('biMsg').textContent='';$('biNote').textContent='Cargando registro…';
-  $('biBanner').innerHTML=central()?'':`<div class="banner">El registro central no está configurado: estos indicadores muestran solo la actividad de <b>este navegador</b>. Configure <code>registro.url</code> en <code>config.json</code> (ver README).</div>`;
-  try{
-    EV=await loadEvents();
-    if(KEYS.a&&!DIR){try{DIR=await loadDir();}catch(e){}}
-    biRender();
-  }catch(e){$('biMsg').textContent=e.message;$('biNote').textContent='';}
-}
-function count(arr,key,extra){
-  const m=new Map();
-  arr.forEach(x=>{const k=key(x);if(!k)return;const o=m.get(k)||{k,n:0,last:'',x:new Set()};o.n++;if(x.t>o.last)o.last=x.t;if(extra)o.x.add(extra(x));m.set(k,o);});
-  return [...m.values()].sort((a,b)=>b.n-a.n);
-}
-const fdt=t=>new Date(t).toLocaleString('es-CO',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
-function rank(id,rows,sub,top=10){
-  const max=rows.length?rows[0].n:1;
-  $(id).innerHTML=rows.slice(0,top).map(r=>`<div class="ri"><b title="${esc(r.k)}">${esc(r.k)}</b><span>${nf.format(r.n)}</span><div class="bar"><i style="width:${Math.max(3,r.n/max*100)}%"></i></div>${sub?`<div class="sub">${sub(r)}</div>`:''}</div>`).join('')||'<p class="empty">Sin datos en el periodo.</p>';
-}
-function mini(id,vals,labels){
-  const max=Math.max(1,...vals);
-  $(id).innerHTML=`<div class="mini" style="--n:${vals.length}">${vals.map((v,i)=>`<div title="${esc(labels[i])}: ${v}" style="height:${v/max*100}%"></div>`).join('')}</div><div class="mini-l" style="--n:${vals.length}">${labels.map((l,i)=>`<span>${vals.length>12&&i%3?'':esc(l)}</span>`).join('')}</div>`;
-}
-function biRender(){
-  const since=biDays?Date.now()-biDays*864e5:0;
-  const ev=(EV||[]).filter(x=>Date.parse(x.t)>=since);
-  const ing=ev.filter(x=>x.e==='ingreso'||x.e==='reingreso'), con=ev.filter(x=>x.e==='consulta'),
-        miss=ev.filter(x=>x.e==='sin_resultado'), fail=ev.filter(x=>x.e==='fallido');
-  const people=new Set(ev.filter(x=>x.c&&x.e!=='fallido').map(x=>x.c));
-  $('biNote').textContent=`${nf.format(ev.length)} eventos · ${central()?'registro central':'solo este navegador'}`;
-  $('biKpis').innerHTML=[
-    ['Ingresos',ing.length,`${nf.format(ev.filter(x=>x.e==='ingreso').length)} con PIN`],
-    ['Personas activas',people.size,DIR?`de ${DIR.filter(x=>x.act).length} habilitadas`:''],
-    ['Consultas',con.length,people.size?`${(con.length/people.size).toLocaleString('es-CO',{maximumFractionDigits:1})} por persona`:''],
-    ['Sin coincidencia',miss.length,'búsquedas no encontradas'],
-    ['Intentos fallidos',fail.length,`${new Set(fail.map(x=>x.c)).size} cédulas`]
-  ].map(k=>`<div class="kpi"><span>${k[0]}</span><b>${nf.format(k[1])}</b><small>${esc(k[2])}</small></div>`).join('');
-
-  // Actividad diaria
-  const days=[]; const end=new Date(); end.setHours(0,0,0,0);
-  let n=biDays||Math.min(90,Math.max(7,Math.ceil((Date.now()-Math.min(...ev.map(x=>Date.parse(x.t)),Date.now()))/864e5)+1));
-  for(let i=n-1;i>=0;i--){const d=new Date(end-i*864e5);days.push(d.toLocaleDateString('en-CA'));}
-  const di=new Map(days.map((d,i)=>[d,{i:0,c:0}]));
-  ing.forEach(x=>{const o=di.get(new Date(x.t).toLocaleDateString('en-CA'));if(o)o.i++;});
-  con.forEach(x=>{const o=di.get(new Date(x.t).toLocaleDateString('en-CA'));if(o)o.c++;});
-  const W=Math.max(420,$('biDaily').clientWidth||700,days.length*8),H=150,pad=22,bw=(W-pad)/days.length,mx=Math.max(1,...[...di.values()].map(v=>Math.max(v.i,v.c)));
-  let svg=`<svg viewBox="0 0 ${W} ${H+18}" role="img" aria-label="Ingresos y consultas por día">`;
-  [0,.5,1].forEach(f=>{const y=H-f*(H-10);svg+=`<line x1="${pad}" x2="${W}" y1="${y}" y2="${y}" stroke="var(--line)"/><text x="0" y="${y+3}">${Math.round(mx*f)}</text>`;});
-  days.forEach((d,i)=>{const v=di.get(d),x=pad+i*bw,w=Math.max(1,bw/2-1);
-    const h1=v.i/mx*(H-10),h2=v.c/mx*(H-10);
-    svg+=`<rect x="${x+1}" y="${H-h1}" width="${w}" height="${h1}" fill="var(--navy)" opacity=".85"><title>${d}: ${v.i} ingresos</title></rect><rect x="${x+1+w}" y="${H-h2}" width="${w}" height="${h2}" fill="var(--green)"><title>${d}: ${v.c} consultas</title></rect>`;
-    if(i%Math.ceil(days.length/10)===0) svg+=`<text x="${x}" y="${H+14}">${d.slice(5)}</text>`;});
-  $('biDaily').innerHTML=svg+'</svg>';
-
-  rank('biRutas',count(con,x=>x.o&&x.d?`${x.o} → ${x.d}`:'',x=>x.c),r=>`${r.x.size} persona${r.x.size===1?'':'s'} · última ${fdt(r.last)}`);
-  const us=new Map();
-  ev.filter(x=>x.c&&x.e!=='fallido').forEach(x=>{const o=us.get(x.c)||{k:x.n||x.c,n:0,q:0,last:'',p:x.p};if(x.e==='ingreso'||x.e==='reingreso')o.n++;if(x.e==='consulta')o.q++;if(x.t>o.last)o.last=x.t;if(x.n)o.k=x.n;us.set(x.c,o);});
-  rank('biUsers',[...us.values()].sort((a,b)=>b.n-a.n||b.q-a.q),r=>`${esc(r.p||'')} · ${nf.format(r.q)} consultas · último ${fdt(r.last)}`);
-  rank('biMat',count(con,x=>x.m));
-  rank('biOri',count(con,x=>x.o));
-  rank('biDes',count(con,x=>x.d));
-  rank('biMiss',count(miss,x=>x.q?`${x.s}: “${x.q}”`:''),r=>`última ${fdt(r.last)}`);
-  rank('biFail',count(fail,x=>x.c||'(vacía)',x=>x.r),r=>`${[...r.x].join(', ')} · último ${fdt(r.last)}`);
-  const act=ing.concat(con);
-  const hrs=Array(24).fill(0); act.forEach(x=>hrs[new Date(x.t).getHours()]++);
-  mini('biHora',hrs,hrs.map((_,i)=>String(i)));
-  const dw=Array(7).fill(0); act.forEach(x=>dw[(new Date(x.t).getDay()+6)%7]++);
-  mini('biDow',dw,['Lun','Mar','Mié','Jue','Vie','Sáb','Dom']);
-  rank('biDev',count(con,x=>x.mod?'Consultas en Fletes '+x.mod:'').concat(count(ing,x=>x.dev),count(ing,x=>x.p?'Perfil '+x.p:'')).sort((a,b)=>b.n-a.n));
-  if(DIR){
-    const seen=new Set(ing.map(x=>x.c));
-    const idle=DIR.filter(x=>x.act&&!seen.has(x.c)).map(x=>({k:`${x.n} · ${x.c}`,n:0,p:x.p}));
-    $('biIdleP').hidden=false;
-    $('biIdle').innerHTML=idle.length?idle.map(r=>`<div class="ri"><b>${esc(r.k)}</b><span class="note">${esc(r.p)}</span></div>`).join(''):'<p class="empty">Todas las personas habilitadas ingresaron en el periodo.</p>';
-  } else $('biIdleP').hidden=true;
-  const det=x=>x.e==='consulta'?`${x.mod?x.mod+': ':''}${x.o} → ${x.d} · ${x.m} (${x.r} tarifas)`:x.e==='sin_resultado'?`${x.s}: “${x.q}”`:x.e==='fallido'?`${x.c} · ${x.r}`:(x.r||'');
-  $('biRecent').innerHTML=ev.slice(0,60).map(x=>`<tr><td class="mono">${esc(new Date(x.t).toLocaleString('es-CO'))}</td><td>${esc(x.n||x.c||'—')}</td><td class="${x.e==='fallido'?'bad':x.e==='ingreso'||x.e==='reingreso'?'ok':''}">${esc(EVN[x.e]||x.e)}</td><td>${esc(det(x))}</td></tr>`).join('')||'<tr><td colspan="4">Sin eventos en el periodo.</td></tr>';
-}
-$('biPer').addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;
-  const prev=biDays;biDays=+b.dataset.d;[...$('biPer').children].forEach(x=>x.setAttribute('aria-pressed',x===b));
-  if(central()&&(biDays===0||biDays>prev)) await biLoad(); else biRender();});
-$('biRefresh').onclick=biLoad;
-$('biCsv').onclick=()=>{
-  const since=biDays?Date.now()-biDays*864e5:0, ev=(EV||[]).filter(x=>Date.parse(x.t)>=since);
-  const cols=['t','e','c','n','p','dev','mod','o','d','m','ve','r','fmin','fmax','s','q'];
-  download('indicadores_fletes.csv',[cols.join(';')].concat(ev.map(x=>cols.map(c=>`"${String(x[c]??'').replace(/"/g,'""')}"`).join(';'))).join('\r\n'));
-};
-function download(name,text){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+text],{type:'text/csv;charset=utf-8'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);}
-
-/* ------------------------- Usuarios (administrador) ------------------------- */
-let DIR=null, WU=null, WD=null, DIRTY=[];
-const encDir=async rows=>aesEnc(await aesKey(KEYS.a,['encrypt']),te.encode(JSON.stringify(rows)));
-function payload(n,p){const o={k:KEYS.k,n,p};if(p==='Administrador'){o.a=KEYS.a;o.b=KEYS.b;}if(p==='Profesional')o.b=KEYS.b;return o;}
-async function usrLoad(){
-  $('umsg').textContent='';
-  try{if(!DIR) DIR=await loadDir();}catch(e){$('umsg').textContent='No se pudo abrir el directorio: '+e.message;DIR=[];}
-  if(!WU){WU=JSON.parse(JSON.stringify(UJ.users));WD=JSON.parse(JSON.stringify(DIR));DIRTY=[];}
-  usrRender();
-}
-function mark(txt){DIRTY.push(txt);$('uok').textContent='';usrRender();}
-function usrRender(){
-  $('pend').hidden=!DIRTY.length;
-  $('pendTxt').textContent=`${DIRTY.length} cambio${DIRTY.length===1?'':'s'} sin publicar: ${DIRTY.slice(-3).join(' · ')}${DIRTY.length>3?'…':''}`;
-  const q=norm($('u-q').value);
-  const rows=WD.filter(x=>!q||norm(x.c+' '+x.n+' '+x.p).includes(q)).sort((a,b)=>(b.act-a.act)||a.n.localeCompare(b.n,'es'));
-  $('usrBody').innerHTML=rows.map(x=>`<tr><td class="mono">${esc(x.c)}</td><td>${esc(x.n)}</td><td>${esc(x.p)}</td>
-    <td>${x.nuevo?'<span class="tag new">Sin publicar</span>':x.act?'<span class="tag on">Activo</span>':'<span class="tag off">Inactivo</span>'}</td><td>${esc(x.m||x.f||'')}</td>
-    <td><div class="acts">${x.c===USER?`<button type="button" data-a="edit" data-c="${esc(x.c)}">Cambiar mi PIN</button>`:`<button type="button" data-a="edit" data-c="${esc(x.c)}">${x.act?'Editar / PIN':'Activar'}</button>${x.act?`<button type="button" data-a="off" data-c="${esc(x.c)}">Desactivar</button>`:''}<button type="button" class="del" data-a="del" data-c="${esc(x.c)}">Eliminar</button>`}</div></td></tr>`).join('')||'<tr><td colspan="6">Sin personas.</td></tr>';
-  const a=WD.filter(x=>x.act);
-  $('usrInfo').textContent=`${a.length} activas · ${a.filter(x=>x.p==='Administrador').length} administrador · ${a.filter(x=>x.p==='Profesional').length} profesionales · ${a.filter(x=>x.p==='Consulta').length} consulta · ${WD.length-a.length} inactivas`;
-}
-$('a-p').innerHTML=Object.keys(PERFILES).map(p=>`<option${p==='Consulta'?' selected':''}>${p}</option>`).join('');
-const perfDesc=()=>$('perfDesc').textContent=PERFILES[$('a-p').value];
-$('a-p').onchange=perfDesc;perfDesc();
-$('a-gen').onclick=()=>{$('a-pin').value=genPin();};
-$('u-q').oninput=usrRender;
-$('addForm').addEventListener('submit',async e=>{
-  e.preventDefault();$('umsg').textContent='';
-  const c=$('a-c').value.replace(/\D/g,''),n=$('a-n').value.trim(),p=$('a-p').value,pin=$('a-pin').value.trim();
-  if(c.length<5) return $('umsg').textContent='Revise la cédula.';
-  if(!/^\d{4,10}$/.test(pin)) return $('umsg').textContent='El PIN debe tener entre 4 y 10 dígitos.';
-  if(WD.some(x=>x.c===c)) return $('umsg').textContent='Esa cédula ya existe. Use “Editar / PIN”.';
-  const btn=e.submitter;if(btn)btn.disabled=true;
-  try{
-    WU[await uid(c)]=await wrapUser(c,pin,payload(n,p));
-    WD.push({c,n,p,act:true,f:today(),m:today(),nuevo:true});
-    $('addForm').reset();perfDesc();mark(`agregar ${n}`);
-    showPin(n,c,pin);
-  }finally{if(btn)btn.disabled=false;}
-});
-function showPin(n,c,pin){modal('PIN asignado',`<p style="margin:0">Comparta estos datos con <b>${esc(n)}</b>. El PIN no se vuelve a mostrar.</p><div class="note">Cédula</div><div class="pinbox" style="letter-spacing:.08em">${esc(c)}</div><div class="note">PIN</div><div class="pinbox">${esc(pin)}</div><p class="note" style="margin:0">Podrá ingresar cuando publique los cambios (botón “Guardar y publicar”).</p>`,'Entendido',true);}
-$('usrBody').addEventListener('click',async e=>{
-  const b=e.target.closest('button[data-a]');if(!b)return;
-  const c=b.dataset.c,x=WD.find(r=>r.c===c);if(!x)return;
-  if(b.dataset.a==='edit'){
-    const r=await modal(x.act?'Editar persona':'Activar persona',`<label class="f">Nombre<input class="inp" name="n" value="${esc(x.n)}" required></label>
-      ${c===USER?'<input type="hidden" name="p" value="Administrador">':`<label class="f">Perfil<select class="inp" name="p">${Object.keys(PERFILES).map(p=>`<option${p===x.p?' selected':''}>${p}</option>`).join('')}</select></label>`}
-      <label class="f">PIN nuevo<input class="inp mono" name="pin" inputmode="numeric" maxlength="10" required pattern="[0-9]{4,10}" value="${genPin()}"></label>
-      <p class="note" style="margin:0">Por seguridad el PIN anterior no se puede recuperar: al guardar se asigna este PIN nuevo.</p>`,'Guardar');
-    if(!r)return;
-    WU[await uid(c)]=await wrapUser(c,r.pin,payload(r.n.trim(),r.p));
-    Object.assign(x,{n:r.n.trim(),p:r.p,act:true,m:today()});
-    mark(`${x.act?'editar':'activar'} ${x.n}`);showPin(x.n,c,r.pin);
-  }else if(b.dataset.a==='off'){
-    if(!await modal('Desactivar persona',`<p style="margin:0"><b>${esc(x.n)}</b> no podrá ingresar. Puede activarla después con un PIN nuevo.</p>`,'Desactivar'))return;
-    delete WU[await uid(c)];x.act=false;x.m=today();mark(`desactivar ${x.n}`);
-  }else if(b.dataset.a==='del'){
-    if(!await modal('Eliminar persona',`<p style="margin:0">Se elimina <b>${esc(x.n)}</b> (${esc(c)}) de la lista y pierde el acceso.</p>`,'Eliminar'))return;
-    delete WU[await uid(c)];WD=WD.filter(r=>r.c!==c);mark(`eliminar ${x.n}`);
-  }
-});
-$('discard').onclick=()=>{WU=null;WD=null;usrLoad();};
-$('save').onclick=async()=>{
-  $('umsg').textContent='';$('uok').textContent='';$('save').disabled=true;
-  try{
-    let token=await ghToken();if(!token)return;
-    const clean=WD.map(({nuevo,...r})=>r);
-    const nu=Object.assign({},UJ,{users:WU,actualizado:new Date().toISOString()});
-    const files=[{path:'data/usuarios.json',content:JSON.stringify(nu,null,1)},{path:'data/directorio.enc.json',content:JSON.stringify(await encDir(clean))}];
-    const msg='usuarios: '+DIRTY.join(', ').slice(0,200);
-    try{await ghCommit(token,files,msg);}
-    catch(err){if(err.status===401){ls.del(GKEY);token=await ghToken(true);if(!token)return;await ghCommit(token,files,msg);}else throw err;}
-    UJ=nu;DIR=clean;WU=null;WD=null;await usrLoad();
-    $('uok').textContent='Cambios publicados. Estarán disponibles para las personas en 1–2 minutos.';
-  }catch(err){$('umsg').textContent=err.message;}
-  finally{$('save').disabled=false;}
-};
-/* Carga masiva desde Excel/CSV (BD SARLAFT u otra) */
-let BULK=null;
-const XLSX_URL='https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
-const loadXLSX=()=>window.XLSX?Promise.resolve():new Promise((ok,ko)=>{const s=document.createElement('script');s.src=XLSX_URL;s.onload=ok;s.onerror=()=>ko(new Error('No se pudo cargar el lector de Excel. Revise su conexión.'));document.head.appendChild(s);});
-const BCOLS=[['ced','Cédula',/c[eé]dula|documento|identificaci|^nit$|^cc$|^id$|nro.*id|n[uú]m.*doc/],['nom','Nombre',/nombre.*completo|^nombres?$|nombres? y apellidos|empleado|colaborador|funcionario|^nombre/],['ape','Apellidos',/apellido/],['per','Perfil',/perfil|^rol$/],['pin','PIN',/^pin$|^clave$/]];
-$('bulkPerf').innerHTML=['Consulta','Profesional'].map(p=>`<option>${p}</option>`).join('');
-function normPerfil(v){const s=norm(v);if(/profes|analis/.test(s))return 'Profesional';if(/consult/.test(s))return 'Consulta';return '';}
-$('bulkFile').addEventListener('change',async e=>{
-  const file=e.target.files[0];$('bulkMsg').textContent='';$('bulkPrev').textContent='';$('bulkMap').innerHTML='';$('bulkGo').disabled=true;BULK=null;
-  if(!file) return;
-  try{
-    await loadXLSX();
-    const wb=XLSX.read(await file.arrayBuffer(),{type:'array'});
-    const rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:false,defval:''});
-    let hi=rows.findIndex(r=>r.some(c=>BCOLS[0][2].test(norm(c))));if(hi<0)hi=0;
-    const head=rows[hi].map(h=>String(h).trim()), data=rows.slice(hi+1).filter(r=>r.some(c=>String(c).trim()));
-    BULK={head,data};
-    $('bulkMap').innerHTML=BCOLS.map(([k,l,re])=>{const g=head.findIndex(h=>re.test(norm(h)));
-      return `<label>${l}${k==='ced'||k==='nom'?' *':''}<select data-k="${k}"><option value="-1">(ninguna)</option>${head.map((h,i)=>`<option value="${i}"${i===g?' selected':''}>${esc(h||'Columna '+(i+1))}</option>`).join('')}</select></label>`;}).join('');
-    bulkPreview();
-  }catch(err){$('bulkMsg').textContent=err.message;}
-});
-$('bulkMap').addEventListener('change',bulkPreview);
-function bulkRows(){
-  const m={};$('bulkMap').querySelectorAll('select').forEach(s=>m[s.dataset.k]=+s.value);
-  if(m.ced<0||m.nom<0) return {err:'Elija las columnas de cédula y nombre.'};
-  const seen=new Set(WD.map(x=>x.c)),out=[];let dup=0,exist=0,bad=0;
-  for(const r of BULK.data){
-    const c=String(r[m.ced]??'').replace(/\D/g,'');
-    const n=[r[m.nom],m.ape>=0?r[m.ape]:''].map(v=>String(v??'').trim()).filter(Boolean).join(' ').replace(/\s+/g,' ');
-    if(c.length<5||!n){bad++;continue;}
-    if(seen.has(c)){WD.some(x=>x.c===c)?exist++:dup++;continue;}
-    seen.add(c);
-    const pin=m.pin>=0&&/^\d{4,10}$/.test(String(r[m.pin]).trim())?String(r[m.pin]).trim():'';
-    out.push({c,n,p:(m.per>=0&&normPerfil(r[m.per]))||$('bulkPerf').value,pin});
-  }
-  return {out,dup,exist,bad};
-}
-function bulkPreview(){
-  if(!BULK) return; const b=bulkRows();
-  if(b.err){$('bulkPrev').textContent=b.err;$('bulkGo').disabled=true;return;}
-  $('bulkPrev').innerHTML=`<b>${b.out.length}</b> personas nuevas para crear`+(b.exist?` · ${b.exist} ya existen (se omiten)`:'')+(b.dup?` · ${b.dup} repetidas en el archivo`:'')+(b.bad?` · ${b.bad} filas sin cédula o nombre`:'')+
-    (b.out.length?`<br>Ej.: ${b.out.slice(0,3).map(x=>esc(x.n)+' ('+esc(x.p)+')').join(', ')}`:'');
-  $('bulkGo').disabled=!b.out.length;
-}
-$('bulkPerf').onchange=bulkPreview;
-$('bulkGo').onclick=async()=>{
-  const b=bulkRows(); if(b.err||!b.out.length) return;
-  if(!await modal('Carga masiva',`<p style="margin:0">Se crearán <b>${b.out.length}</b> accesos con PIN${b.out.some(x=>!x.pin)?' aleatorio':''}. Al terminar se descarga un archivo con cédula y PIN para entregar a cada persona.</p><p class="note" style="margin:0">Puede tardar ~1 segundo por persona. No cierre la página.</p>`,'Crear accesos')) return;
-  $('bulkGo').disabled=true;$('bulkBar').hidden=false;const bar=$('bulkBar').firstElementChild,res=[];
-  try{
-    for(let i=0;i<b.out.length;i++){
-      const x=b.out[i],pin=x.pin||genPin();
-      WU[await uid(x.c)]=await wrapUser(x.c,pin,payload(x.n,x.p));
-      WD.push({c:x.c,n:x.n,p:x.p,act:true,f:today(),m:today(),nuevo:true});res.push([x.c,x.n,x.p,pin]);
-      bar.style.width=((i+1)/b.out.length*100)+'%';$('bulkPrev').textContent=`Creando ${i+1} de ${b.out.length}…`;
-    }
-    download(`pines_nuevos_${today()}.csv`,['cedula;nombre;perfil;pin'].concat(res.map(r=>r.map(v=>`"${String(v).replace(/"/g,'""')}"`).join(';'))).join('\r\n'));
-    mark(`carga masiva de ${res.length} personas`);
-    $('bulkPrev').innerHTML=`✔ ${res.length} accesos creados. Se descargó <b>pines_nuevos_${today()}.csv</b>. Pulse <b>Guardar y publicar</b> para activarlos.`;
-    $('bulkFile').value='';BULK=null;$('bulkMap').innerHTML='';
-  }catch(err){$('bulkMsg').textContent=err.message;}
-  finally{$('bulkBar').hidden=true;bar.style.width='0';}
-};
-$('u-csv').onclick=()=>download('personas_fletes.csv',['cedula;nombre;perfil;estado;ultimo_cambio'].concat(WD.map(x=>[x.c,x.n,x.p,x.act?'Activo':'Inactivo',x.m||''].map(v=>`"${String(v).replace(/"/g,'""')}"`).join(';'))).join('\r\n'));
-window.addEventListener('beforeunload',e=>{if(DIRTY.length&&WD){e.preventDefault();e.returnValue='';}});
-
-/* Diálogo genérico: devuelve los valores del formulario o null */
-function modal(title,html,okText,onlyOk){
-  return new Promise(res=>{
-    const d=$('dlg'),f=$('dlgForm');
-    f.innerHTML=`<h3>${esc(title)}</h3>${html}<div class="btns"><button class="btn" value="ok">${esc(okText)}</button>${onlyOk?'':'<button class="btn ghost" value="cancel" formnovalidate>Cancelar</button>'}</div>`;
-    d.onclose=()=>{if(d.returnValue!=='ok')return res(null);const o={};new FormData(f).forEach((v,k)=>o[k]=v);f.querySelectorAll('input[type=checkbox]').forEach(c=>o[c.name]=c.checked);res(o);};
-    d.returnValue='';d.showModal();
-  });
-}
-
-/* ------------------------- Navegación ------------------------- */
-function show(v){
-  if(!CAN[PROF].includes(v)) v=CAN[PROF][0];
-  const view=v==='log'||v==='gen'?'chat':v;
-  ['chat','tab','bi','usr'].forEach(x=>$('v-'+x).hidden=x!==view);
-  VIEWS.forEach(x=>$('t-'+x).setAttribute('aria-selected',x===v));
-  if(view==='chat'&&v!==MOD) setMod(v);
-  if(v==='tab') renderTab();
-  if(v==='bi') (EV?biRender():biLoad());
-  if(v==='usr') usrLoad();
-}
-document.querySelector('nav.tabs').addEventListener('click',e=>{const b=e.target.closest('button');if(b)show(b.dataset.v);});
-function start(){
-  $('login').hidden=true;$('app').hidden=false;
-  $('whoName').innerHTML=`${esc(NAME)} <span class="pill">${esc(PROF)}</span>`;
-  VIEWS.forEach(x=>$('t-'+x).hidden=!CAN[PROF].includes(x));
-  build();initTab();MOD='';show(CAN[PROF][0]);flush();
-}
-init();
-</script>
+<script src="app.js"></script>
 </body>
 </html>

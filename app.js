@@ -1,0 +1,552 @@
+/* =====================================================================
+   Consulta de Fletes Logitrans · V2
+   - Ingreso con Auth0 (correo + código), flujo Authorization Code + PKCE.
+   - Las tarifas las entrega el Worker de Cloudflare solo con un token válido.
+     La clave de datos nunca llega al navegador.
+   - config.json: dominio y cliente de Auth0, audiencia y URL del Worker.
+   ===================================================================== */
+'use strict';
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=new Intl.NumberFormat('es-CO',{style:'currency',currency:'COP',maximumFractionDigits:0});
+const nf=new Intl.NumberFormat('es-CO');
+const norm=s=>String(s??'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().trim();
+const te=new TextEncoder(), td=new TextDecoder();
+const today=()=>new Date().toLocaleDateString('en-CA');
+const store={
+  get(s,k){try{return s.getItem(k)}catch(e){return null}},
+  set(s,k,v){try{s.setItem(k,v)}catch(e){}},
+  del(k){try{localStorage.removeItem(k)}catch(e){} try{sessionStorage.removeItem(k)}catch(e){}}
+};
+const PERFILES={
+  Administrador:'Todo: fletes Logitrans y general, tarifas, indicadores y gestión de usuarios.',
+  Profesional:'Fletes Logitrans y general, tarifas e indicadores de uso.',
+  Consulta:'Fletes Logitrans y general (solo el asistente).'};
+// Qué pestañas ve cada perfil. El Worker aplica los permisos de verdad (los datos e indicadores
+// solo salen con el permiso correspondiente en el token); esto solo ordena la interfaz.
+const CAN={Administrador:['log','gen','tab','bi','usr'],Profesional:['log','gen','tab','bi'],Consulta:['log','gen']};
+const VIEWS=['log','gen','tab','bi','usr'];
+const DEV=/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)?'Móvil':'Escritorio';
+
+let CFG={auth0:{},api:'',proveedor_propio:'1000000001',nombre_propio:'Logitrans'}, USER=null, NAME='', PROF='Consulta', D=null, ROWS=[];
+
+// Limpieza de la V1: service workers y llaves viejas guardadas en el navegador
+if('serviceWorker' in navigator) navigator.serviceWorker.getRegistrations().then(rs=>rs.forEach(r=>r.unregister())).catch(()=>{});
+['lgt_session_v1','lgt_session_v2','lgt_log_v1','lgt_log_v2','lgt_evq_v1','lgt_fail_v1','lgt_gh_v1'].forEach(store.del);
+
+/* ------------------------- Auth0 (Authorization Code + PKCE) ------------------------- */
+const RK='fl_rt', PK='fl_pkce';
+const b64u=bytes=>{let s='';bytes.forEach(b=>s+=String.fromCharCode(b));return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');};
+const b64uDec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((s.length+3)%4)),c=>c.charCodeAt(0));
+const rnd=n=>b64u(crypto.getRandomValues(new Uint8Array(n)));
+const sha256u=async s=>b64u(new Uint8Array(await crypto.subtle.digest('SHA-256',te.encode(s))));
+const redirectUri=()=>location.origin+location.pathname;
+const A=()=>CFG.auth0;
+let AT=null, ATexp=0, IDC=null;           // token de acceso solo en memoria
+
+async function login(remember){
+  const verifier=rnd(32), state=rnd(16), nonce=rnd(16);
+  store.set(sessionStorage,PK,JSON.stringify({verifier,state,nonce,remember:!!remember}));
+  const q=new URLSearchParams({response_type:'code',client_id:A().clientId,redirect_uri:redirectUri(),
+    scope:'openid profile email offline_access',audience:A().audience,state,nonce,
+    code_challenge:await sha256u(verifier),code_challenge_method:'S256'});
+  location.assign(`https://${A().domain}/authorize?${q}`);
+}
+async function tokenReq(body){
+  const r=await fetch(`https://${A().domain}/oauth/token`,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams(Object.assign({client_id:A().clientId},body))});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok){const e=new Error(j.error_description||j.error||('Auth0 '+r.status));e.code=j.error;throw e;}
+  return j;
+}
+function saveTokens(j,remember){
+  AT=j.access_token; ATexp=Date.now()+((j.expires_in||3600)-60)*1000;
+  if(j.id_token){try{IDC=JSON.parse(td.decode(b64uDec(j.id_token.split('.')[1])));}catch(e){IDC=null;}}
+  if(j.refresh_token){
+    // "Recordar": el refresh token (rotativo) queda en este navegador; si no, solo en esta pestaña.
+    const keep=remember===undefined?!!store.get(localStorage,RK):remember;
+    store.del(RK); store.set(keep?localStorage:sessionStorage,RK,j.refresh_token);
+  }
+}
+function clearTokens(){AT=null;ATexp=0;IDC=null;store.del(RK);}
+async function handleCallback(){
+  const p=new URLSearchParams(location.search);
+  if(!p.has('state')) return false;
+  history.replaceState(null,'',redirectUri());
+  let saved=null; try{saved=JSON.parse(store.get(sessionStorage,PK)||'null');}catch(e){}
+  store.del(PK);
+  if(p.get('error')) throw new Error(p.get('error_description')||p.get('error'));
+  if(!saved||saved.state!==p.get('state')) throw new Error('La respuesta de ingreso no coincide con esta pestaña. Intente de nuevo.');
+  saveTokens(await tokenReq({grant_type:'authorization_code',code:p.get('code'),code_verifier:saved.verifier,redirect_uri:redirectUri()}),saved.remember);
+  if(!IDC||IDC.nonce!==saved.nonce){clearTokens();throw new Error('Respuesta de ingreso inválida. Intente de nuevo.');}
+  return true;
+}
+let refreshing=null;
+function refresh(){
+  if(refreshing) return refreshing;
+  const rt=store.get(localStorage,RK)||store.get(sessionStorage,RK);
+  if(!rt) return Promise.resolve(false);
+  refreshing=tokenReq({grant_type:'refresh_token',refresh_token:rt}).then(j=>{saveTokens(j);return true;})
+    .catch(()=>{clearTokens();return false;}).finally(()=>{refreshing=null;});
+  return refreshing;
+}
+async function token(){
+  if(AT&&Date.now()<ATexp) return AT;
+  if(await refresh()) return AT;
+  const e=new Error('Su sesión terminó. Ingrese de nuevo.');e.status=401;throw e;
+}
+const apiUrl=p=>CFG.api.replace(/\/+$/,'')+p;
+async function api(path,opt){
+  opt=opt||{};
+  for(let i=0;i<2;i++){
+    const r=await fetch(apiUrl(path),Object.assign({},opt,{cache:'no-store',headers:Object.assign({},opt.headers,{Authorization:'Bearer '+await token()})}));
+    if(r.status===401&&i===0){AT=null;continue;}
+    if(!r.ok){const j=await r.json().catch(()=>({}));const e=new Error(j.error||('Error '+r.status));e.status=r.status;throw e;}
+    return r;
+  }
+}
+
+/* ------------------------- Datos y registro de uso ------------------------- */
+async function gunzipText(bytes){return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();}
+async function loadData(){
+  const r=await api('/api/fletes');
+  D=JSON.parse(await gunzipText(new Uint8Array(await r.arrayBuffer())));
+  D.act=r.headers.get('X-Actualizado')||D.act||'';
+}
+function track(e,data){
+  if(!USER) return;
+  token().then(t=>fetch(apiUrl('/api/eventos'),{method:'POST',keepalive:true,
+    headers:{Authorization:'Bearer '+t,'Content-Type':'application/json'},
+    body:JSON.stringify({e,d:Object.assign({dev:DEV},data||{})})})).catch(()=>{});
+}
+
+/* ------------------------- Arranque e ingreso ------------------------- */
+function showLogin(msg){$('boot').hidden=true;$('loginForm').hidden=false;$('go').disabled=false;$('lmsg').textContent=msg||'';}
+async function init(){
+  try{
+    const r=await fetch('config.json?v='+Date.now(),{cache:'no-store'});
+    CFG=Object.assign(CFG,await r.json());
+  }catch(e){$('boot').textContent='No se pudo cargar la página. Revise su conexión e intente de nuevo.';return;}
+  if(!CFG.auth0||!CFG.auth0.domain||!CFG.auth0.clientId||!CFG.auth0.audience||!CFG.api){
+    $('boot').textContent='La página aún no está configurada (config.json).';return;}
+  let ev='reingreso';
+  try{
+    if(await handleCallback()) ev='ingreso';
+    else if(!await refresh()) return showLogin();
+  }catch(e){return showLogin(e.message);}
+  try{await startSession(ev);}
+  catch(e){
+    if(e.status===401||e.status===403) clearTokens();
+    showLogin(e.status===403?e.message:e.status===401?'Su sesión terminó. Ingrese de nuevo.':'Ingresó, pero no se pudieron abrir las tarifas: '+e.message);
+  }
+}
+async function startSession(ev){
+  $('boot').hidden=false;$('boot').textContent='Abriendo tarifas…';$('loginForm').hidden=true;
+  const yo=await (await api('/api/yo')).json();
+  USER=yo.email||'(sin correo)'; NAME=yo.nombre||USER; PROF=CAN[yo.perfil]?yo.perfil:'Consulta';
+  await loadData();
+  track(ev,{r:ev==='ingreso'?'Correo + código':'Sesión recordada'});
+  start();
+}
+$('loginForm').addEventListener('submit',e=>{
+  e.preventDefault();$('go').disabled=true;$('lmsg').textContent='';
+  login($('rem').checked).catch(err=>{$('lmsg').textContent=err.message;$('go').disabled=false;});
+});
+$('logout').addEventListener('click',()=>{
+  track('salida');
+  setTimeout(()=>{clearTokens();location.assign(`https://${A().domain}/v2/logout?`+new URLSearchParams({client_id:A().clientId,returnTo:redirectUri()}));},200);
+});
+
+/* ------------------------- Datos de tarifas ------------------------- */
+let ALL=[], MOD='log';
+// Ruta SICETAC: columna SICETAC = SI y valor SICETAC (VALOR_TON) mayor que cero
+const sicOk=r=>/^S/i.test(r.sic||'');
+const sicVal=r=>r.st>0?fmt.format(r.st):'<span style="font-size:13px;font-weight:600">Sin valor registrado</span>';
+const difSic=r=>{if(!(r.fl>0&&r.st>0))return '';const p=(r.fl/r.st-1)*100;return `<small>El flete está ${Math.abs(p)<0.05?'igual al':nf.format(Math.abs(Math.round(p*10)/10))+' % '+(p>0?'por encima del':'por debajo del')} SICETAC</small>`;};
+const OPS={'Producto terminado':'Venta','Producto terminado · PF':'Venta · PF','Producto terminado · OL':'Venta · OL','Materia prima':'Compra materia prima'};
+const ton=(a,b)=>a==null&&b==null?'—':b==null||b>=1000?`${nf.format(a??0)} toneladas o más`:`${nf.format(a??0)} – ${nf.format(b)} toneladas`;
+function build(){
+  const dc=D.dict,en=D.enc,nu=D.num,hoy=today(),propio=String(CFG.proveedor_propio||''),hasPv=!!(dc.pv&&dc.pv.some(Boolean)); ALL=[];
+  for(let i=0;i<D.n;i++){
+    const r={}; for(const k in en) r[k]=dc[k][en[k][i]]; for(const k in nu) r[k]=nu[k][i];
+    if(r.vh&&r.vh<hoy) continue;
+    r.O=(r.co&&r.co!==r.o)?r.o+' · '+r.co:r.o;
+    r.Dd=(r.dd&&r.dd!==r.d)?r.d+' · '+r.dd:r.d;
+    r.own=hasPv?r.pv===propio:true;           // datos antiguos sin columna de proveedor = todo propio
+    r.ton=ton(r.rmin,r.rmax);
+    r.stv=sicOk(r)&&r.st>0?r.st:null;
+    r.op=OPS[r.op]||r.op;               // sin código de proveedor = se asume propio
+    ALL.push(r);
+  }
+}
+// Módulo "log": solo el proveedor propio · Módulo "gen": todos los operadores
+function setMod(m){
+  MOD=m; ROWS=m==='log'?ALL.filter(r=>r.own):ALL;
+  const ops=new Set(ROWS.map(r=>r.tr).filter(Boolean)).size;
+  $('chatTitle').innerHTML=m==='log'?`Fletes ${esc(CFG.nombre_propio||'Logitrans')}`:'Fletes Otros OPL<span class="mod-pill">Todos los operadores</span>';
+  $('srcNote').textContent=`${nf.format(ROWS.length)} tarifas${m==='gen'?` · ${ops} operador${ops===1?'':'es'}`:''} · actualizado ${D.act}`;
+  restart();
+}
+const uniq=(rows,k)=>{const m=new Map();rows.forEach(r=>m.set(r[k],(m.get(r[k])||0)+1));return [...m.entries()].filter(e=>e[0]).sort((a,b)=>a[0].localeCompare(b[0],'es'));};
+
+/* ------------------------- Asistente ------------------------- */
+const STEPS=[
+  {k:'O',label:'Origen',ask:'¿Desde dónde sale la carga? Escriba la ciudad (ej. Medellín, Jerusalén) o la sucursal (ej. Planta Rioclaro).'},
+  {k:'Dd',label:'Destino',ask:'¿A dónde va? Escriba la ciudad, la sucursal o el cliente.'},
+  {k:'m',label:'Tipo de producto',ask:'¿Qué tipo de producto? (empacado, granel, mortero, cal…)'},
+  {k:'op',label:'Tipo de operación',ask:'¿Qué tipo de operación? (venta, transferencia, compra…)',opt:true,all:'Ver todas las operaciones'},
+  {k:'ve',label:'Tipo de vehículo',ask:'¿Qué tipo de vehículo? Puede ver todos.',opt:true,all:'Ver todos los vehículos'},
+  {k:'tr',label:'Operador',ask:'¿De qué operador? Puede compararlos todos.',opt:true,all:'Ver todos los operadores',only:'gen'},
+];
+const CITY={O:'o',Dd:'d'};
+let Q={}, step=0, opts=[];
+function match(r,s){const v=Q[s.k]; if(!v||v==='*') return true; if(v[0]==='@'&&CITY[s.k]) return r[CITY[s.k]]===v.slice(1); return r[s.k]===v;}
+function sub(){return ROWS.filter(r=>STEPS.every(s=>match(r,s)));}
+const lbl=v=>v==='*'?'Todos':(v&&v[0]==='@'?v.slice(1)+' (todas las ubicaciones)':v);
+const inCity=(o,c)=>o===c||o.startsWith(c+' · ');
+function say(html,who){const d=document.createElement('div');d.className='b'+(who==='u'?' u':'');d.innerHTML=html;$('clog').appendChild(d);$('clog').scrollTop=1e9;return d;}
+const stepOn=s=>!s.only||s.only===MOD;
+function renderRoute(){$('route').innerHTML=STEPS.filter(stepOn).map(s=>`<div><span>${s.label}</span><b>${Q[s.k]?esc(lbl(Q[s.k])):'—'}</b></div>`).join('');}
+function ask(){
+  renderRoute();
+  if(step>=STEPS.length) return answer();
+  const s=STEPS[step];
+  if(!stepOn(s)){Q[s.k]='*';step++;return ask();}
+  opts=uniq(sub(),s.k);
+  if(s.opt&&!opts.length){Q[s.k]='*';step++;return ask();}
+  if(opts.length===1){Q[s.k]=opts[0][0];say(`<span class="k">${s.label}</span>Solo hay una opción para esta ruta: <b>${esc(opts[0][0])}</b>.`);step++;return ask();}
+  say(`${s.ask} <span class="note">(${opts.length} opciones)</span>`);
+  $('cin').value='';$('cin').placeholder=`Escriba el ${s.label.toLowerCase()} o elija abajo…`;
+  drawChips('');
+}
+function cityChips(f){
+  const ck=CITY[(STEPS[step]||{}).k]; if(!ck||!f) return '';
+  const m=new Map(); sub().forEach(r=>{const c=r[ck]; if(c&&norm(c).includes(f)) m.set(c,(m.get(c)||0)+1);});
+  return [...m.entries()].filter(([c])=>opts.filter(o=>inCity(o[0],c)).length>1).slice(0,6)
+    .map(([c,n])=>`<button class="chip alt" type="button" data-v="@${esc(c)}">Toda la ciudad: ${esc(c)}<em>${n}</em></button>`).join('');
+}
+function drawChips(filter){
+  const s=STEPS[step]; if(!s){$('chips').innerHTML='';return;}
+  const f=norm(filter), list=opts.filter(o=>!f||norm(o[0]).includes(f)), cc=cityChips(f);
+  let html=cc+list.slice(0,80).map(o=>`<button class="chip" type="button" data-v="${esc(o[0])}">${esc(o[0])}<em>${o[1]}</em></button>`).join('');
+  if(s.opt) html=`<button class="chip alt" type="button" data-v="*">${esc(s.all||'Ver todos')}</button>`+html;
+  if(list.length>80) html+=`<span class="note" style="align-self:center">+${list.length-80} más, siga escribiendo…</span>`;
+  if(!list.length&&!cc) html=`<span class="note">No hay ${s.label.toLowerCase()} que coincida con “${esc(filter)}”.</span>`;
+  $('chips').innerHTML=html;
+}
+$('chips').addEventListener('click',e=>{const b=e.target.closest('.chip');if(b&&b.dataset.v!==undefined) pick(b.dataset.v);});
+$('cin').addEventListener('input',e=>drawChips(e.target.value));
+$('cform').addEventListener('submit',e=>{
+  e.preventDefault(); const v=$('cin').value.trim(); if(!v) return;
+  if(step>=STEPS.length){restart();return;}
+  const f=norm(v), s=STEPS[step];
+  if(s.opt&&/todo/.test(f)) return pick('*');
+  const exact=opts.find(o=>norm(o[0])===f); if(exact) return pick(exact[0]);
+  const ck=CITY[s.k];
+  if(ck){const c=[...new Set(sub().map(r=>r[ck]))].find(x=>norm(x)===f);
+    if(c){const inC=opts.filter(o=>inCity(o[0],c)); if(inC.length) return pick(inC.length>1?'@'+c:inC[0][0]);}}
+  const m=opts.filter(o=>norm(o[0]).includes(f));
+  if(m.length===1) pick(m[0][0]);
+  else if(!m.length){say(esc(v),'u');say(`No encuentro “${esc(v)}” como ${s.label.toLowerCase()} disponible. Elija una de las opciones.`);track('sin_resultado',{s:s.label,q:v,o:Q.O?lbl(Q.O):''});$('cin').value='';drawChips('');}
+  else drawChips(v);
+});
+function pick(v){const s=STEPS[step];Q[s.k]=v;say(`<span class="k">${s.label}</span>${esc(lbl(v))}`,'u');step++;ask();}
+function answer(){
+  const rows=sub().sort((a,b)=>(a.fl??0)-(b.fl??0)), min=rows[0], max=rows[rows.length-1];
+  track('consulta',{mod:MOD==='log'?'Logitrans':'Otros OPL',o:lbl(Q.O),d:lbl(Q.Dd),m:Q.m,op:lbl(Q.op||'*'),ve:lbl(Q.ve||'*'),opr:MOD==='gen'?lbl(Q.tr||'*'):'',r:rows.length,fmin:min&&min.fl,fmax:max&&max.fl});
+  const nops=new Set(rows.map(r=>r.tr)).size, deops=MOD==='gen'?` de <b>${nops} operador${nops===1?'':'es'}</b>`:'';
+  const head=rows.length===1?`Encontré <b>1 tarifa</b>${deops}:`:`Encontré <b>${rows.length} tarifas</b>${deops}. Flete entre <b class="num">${fmt.format(min.fl)}</b> y <b class="num">${fmt.format(max.fl)}</b>:`;
+  const cards=rows.slice(0,30).map(r=>`
+    <div class="rcard">
+      <div class="rtop"><div><div class="veh">${esc(r.ve)}${r.sc?` <small class="note" style="font-weight:600">${esc(r.sc)}</small>`:''}</div><span class="pill">${esc(r.op)}</span>${r.lic==='SI'?' <span class="pill">Licitada</span>':''}</div>
+        <div style="text-align:right"><div class="price num">${fmt.format(r.fl)}<small>${esc(D.unidad||'')}</small></div><div class="note"${MOD==='gen'?' style="font-weight:700;color:var(--fg)"':''}>${esc(r.tr||'')}</div></div></div>
+      ${r.own&&r.ft!=null?`<div class="pay"><div><span>Pago al transportador</span><b>${fmt.format(r.ft)}</b></div><div><span>Intermediación${r.pi!=null?' ('+nf.format(Math.abs(r.pi))+' %)':''}</span><b>${r.vi!=null?fmt.format(r.vi):'—'}</b></div></div>`:''}
+      ${sicOk(r)?(r.own
+        ?`<div class="pay sic"><div><span>Ruta SICETAC · Flete SICETAC</span><b>${sicVal(r)}</b></div>${difSic(r)}</div>`
+        :`<div class="pay"><div><span>Flete SICETAC</span><b>${sicVal(r)}</b></div>${difSic(r)}</div>`):''}
+      <div class="kv">
+        <div><span>Tonelaje</span><b class="num">${esc(r.ton)}</b></div>
+        <div><span>Distancia</span><b class="num">${r.km!=null?nf.format(r.km)+' km':'—'}</b></div>
+        <div><span>Origen</span>${esc(r.co||r.o||'—')}</div>
+        <div><span>${r.cl?'Cliente':'Destino'}</span>${esc(r.cl||r.cd||r.d||'—')}</div>
+        <div><span>Descargue incluido</span>${esc(r.dsc||'—')}${r.cp!=null?`<span style="margin-top:8px">Compensado</span>${esc(r.cp||'—')}`:''}</div>
+        <div><span>Vigencia</span><b class="num">${esc(r.vd)} → ${esc(r.vh)}</b></div>
+        ${r.ob?`<div style="grid-column:1/-1"><span>Observaciones</span>${esc(r.ob)}</div>`:''}
+      </div>
+    </div>`).join('');
+  const more=rows.length>30?`<p class="note">Mostrando 30 de ${rows.length}.${CAN[PROF].includes('tab')?' Vea el detalle completo en la pestaña Tarifas.':''}</p>`:'';
+  const d=say(`${head}<div class="res" style="margin-top:10px">${cards}</div>${more}`); d.style.maxWidth='100%';
+  $('chips').innerHTML=`<button class="chip" type="button" id="again">Nueva consulta</button><button class="chip" type="button" id="chgD">Cambiar destino</button><button class="chip" type="button" id="chgM">Cambiar producto</button>${MOD==='gen'?'<button class="chip" type="button" id="chgT">Cambiar operador</button>':''}<button class="chip" type="button" id="toTab">Ver en tabla</button>`;
+  $('again').onclick=restart;
+  $('chgD').onclick=()=>{delete Q.Dd;delete Q.m;delete Q.op;delete Q.ve;delete Q.tr;step=1;ask();};
+  $('chgM').onclick=()=>{delete Q.m;delete Q.op;delete Q.ve;delete Q.tr;step=2;ask();};
+  if($('chgT')) $('chgT').onclick=()=>{delete Q.tr;step=STEPS.findIndex(s=>s.k==='tr');ask();};
+  $('toTab').hidden=!CAN[PROF].includes('tab');
+  $('toTab').onclick=()=>{show('tab');sel('f-o',min.o);sel('f-d',min.d);sel('f-m',Q.m);sel('f-op',!Q.op||Q.op==='*'?'':Q.op);sel('f-ve',Q.ve==='*'?'':Q.ve);sel('f-tr',MOD==='log'?min.tr:'');renderTab();};
+  $('cin').placeholder='Escriba “nueva” para otra consulta';
+}
+function restart(){Q={};step=0;$('clog').innerHTML='';say(`Hola, <b>${esc((NAME||USER).split(' ')[0])}</b>. Le ayudo a encontrar el valor del flete. Elija las opciones o escriba para filtrarlas.`);ask();}
+$('restart').onclick=restart;
+$('swap').onclick=()=>{
+  if(!Q.O||!Q.Dd){say('Primero elija origen y destino para poder invertir la ruta.');return;}
+  const o=Q.O,d=Q.Dd;Q={O:d,Dd:o};say(`<span class="k">Ruta invertida</span>${esc(lbl(d))} → ${esc(lbl(o))}`,'u');
+  if(!sub().length){say('No hay tarifas para la ruta inversa. Empecemos de nuevo.');Q={};step=0;return ask();}
+  step=2;ask();
+};
+
+/* ------------------------- Tabla de tarifas ------------------------- */
+const COLS=[['op','Tipo de operación'],['o','Ciudad origen'],['co','Origen'],['d','Ciudad destino'],['cl','Cliente / sucursal'],['m','Tipo de producto'],['ve','Tipo de vehículo'],['ton','Tonelaje'],['sc','SICETAC'],['km','Km',1],['fl','Flete',1,1],['stv','Flete SICETAC',1,1],['ft','Pago transportador',1,1],['pi','% Interm.',1],['vi','Intermediación',1,1],['tr','Operador'],['vh','Vigente hasta'],['ob','Observaciones']];
+let sortK='fl',sortDir=1,page=0;const PS=50;
+function fillSel(id,k,label){const s=$(id),cur=s.value;s.innerHTML=`<option value="">${label}: todos</option>`+uniq(ALL,k).map(o=>`<option>${esc(o[0])}</option>`).join('');s.value=cur;}
+function sel(id,v){$(id).value=v||'';}
+function initTab(){
+  fillSel('f-op','op','Tipo de operación');fillSel('f-o','o','Ciudad origen');fillSel('f-d','d','Ciudad destino');fillSel('f-m','m','Tipo de producto');fillSel('f-ve','ve','Tipo de vehículo');fillSel('f-tr','tr','Operador');
+  $('thead').innerHTML=COLS.map(c=>`<th data-k="${c[0]}" class="${c[2]?'r':''}">${c[1]}</th>`).join('');
+  $('thead').onclick=e=>{const k=e.target.dataset.k;if(!k)return;sortDir=sortK===k?-sortDir:1;sortK=k;renderTab();};
+  ['f-op','f-o','f-d','f-m','f-ve','f-tr'].forEach(id=>$(id).onchange=()=>{page=0;renderTab();});
+  $('f-q').oninput=()=>{page=0;renderTab();};
+  $('prev').onclick=()=>{page=Math.max(0,page-1);renderTab();};
+  $('next').onclick=()=>{page++;renderTab();};
+}
+function renderTab(){
+  const f={op:$('f-op').value,o:$('f-o').value,d:$('f-d').value,m:$('f-m').value,ve:$('f-ve').value,tr:$('f-tr').value},q=norm($('f-q').value);
+  let rows=ALL.filter(r=>Object.entries(f).every(([k,v])=>!v||r[k]===v)&&(!q||norm([r.o,r.co,r.d,r.cl,r.cd,r.tr,r.ob].join(' ')).includes(q)));
+  rows.sort((a,b)=>{const x=a[sortK],y=b[sortK];return (typeof x==='number'||typeof y==='number'?((x??-1)-(y??-1)):String(x).localeCompare(String(y),'es'))*sortDir;});
+  const fl=rows.map(r=>r.fl).filter(v=>v!=null);
+  $('k1').textContent=nf.format(rows.length);
+  $('k2').textContent=nf.format(new Set(rows.map(r=>r.o+'>'+r.d)).size);
+  $('k3').textContent=fl.length?fmt.format(fl.reduce((a,b)=>a+b,0)/fl.length):'–';
+  $('k4').textContent=fl.length?fmt.format(Math.max(...fl)):'–';
+  const pages=Math.max(1,Math.ceil(rows.length/PS));page=Math.min(page,pages-1);
+  $('tbody').innerHTML=rows.slice(page*PS,page*PS+PS).map(r=>'<tr>'+COLS.map(c=>{let v=r[c[0]];
+    if(c[0]==='cl') v=r.cl||r.cd; if(!r.own&&(c[0]==='ft'||c[0]==='vi'||c[0]==='pi')) v=null; if(c[3]&&v!=null) v=fmt.format(v); else if(c[0]==='km'&&v!=null) v=nf.format(v);
+    return `<td class="${c[2]?'r num':''}">${esc(v??'—')}</td>`}).join('')+'</tr>').join('')||`<tr><td colspan="${COLS.length}">No hay tarifas con estos filtros.</td></tr>`;
+  $('pinfo').textContent=`Página ${page+1} de ${pages} · ${nf.format(rows.length)} tarifas`;
+  $('prev').disabled=page===0;$('next').disabled=page>=pages-1;
+  [...$('thead').children].forEach(th=>th.textContent=COLS.find(c=>c[0]===th.dataset.k)[1]+(th.dataset.k===sortK?(sortDir>0?' ▲':' ▼'):''));
+}
+
+/* ------------------------- Indicadores (BI) ------------------------- */
+let EV=null, biDays=30;
+const EVN={ingreso:'Ingreso',reingreso:'Reingreso',consulta:'Consulta',sin_resultado:'Sin coincidencia',salida:'Salida'};
+async function loadEvents(){
+  const j=await (await api('/api/eventos?dias='+(biDays||0))).json();
+  return (j.eventos||[]).sort((a,b)=>a.t<b.t?1:-1);
+}
+async function biLoad(){
+  $('biMsg').textContent='';$('biNote').textContent='Cargando registro…';$('biBanner').innerHTML='';
+  try{
+    EV=await loadEvents();
+    biRender();
+  }catch(e){$('biMsg').textContent=e.message;$('biNote').textContent='';}
+}
+function count(arr,key,extra){
+  const m=new Map();
+  arr.forEach(x=>{const k=key(x);if(!k)return;const o=m.get(k)||{k,n:0,last:'',x:new Set()};o.n++;if(x.t>o.last)o.last=x.t;if(extra)o.x.add(extra(x));m.set(k,o);});
+  return [...m.values()].sort((a,b)=>b.n-a.n);
+}
+const fdt=t=>new Date(t).toLocaleString('es-CO',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
+function rank(id,rows,sub,top=10){
+  const max=rows.length?rows[0].n:1;
+  $(id).innerHTML=rows.slice(0,top).map(r=>`<div class="ri"><b title="${esc(r.k)}">${esc(r.k)}</b><span>${nf.format(r.n)}</span><div class="bar"><i style="width:${Math.max(3,r.n/max*100)}%"></i></div>${sub?`<div class="sub">${sub(r)}</div>`:''}</div>`).join('')||'<p class="empty">Sin datos en el periodo.</p>';
+}
+function mini(id,vals,labels){
+  const max=Math.max(1,...vals);
+  $(id).innerHTML=`<div class="mini" style="--n:${vals.length}">${vals.map((v,i)=>`<div title="${esc(labels[i])}: ${v}" style="height:${v/max*100}%"></div>`).join('')}</div><div class="mini-l" style="--n:${vals.length}">${labels.map((l,i)=>`<span>${vals.length>12&&i%3?'':esc(l)}</span>`).join('')}</div>`;
+}
+function biRender(){
+  const since=biDays?Date.now()-biDays*864e5:0;
+  const ev=(EV||[]).filter(x=>Date.parse(x.t)>=since);
+  const ing=ev.filter(x=>x.e==='ingreso'||x.e==='reingreso'), con=ev.filter(x=>x.e==='consulta'),
+        miss=ev.filter(x=>x.e==='sin_resultado');
+  const people=new Set(ev.filter(x=>x.c).map(x=>x.c));
+  $('biNote').textContent=`${nf.format(ev.length)} eventos · registro central`;
+  $('biKpis').innerHTML=[
+    ['Ingresos',ing.length,`${nf.format(ev.filter(x=>x.e==='ingreso').length)} con código nuevo`],
+    ['Personas activas',people.size,'con al menos un evento'],
+    ['Consultas',con.length,people.size?`${(con.length/people.size).toLocaleString('es-CO',{maximumFractionDigits:1})} por persona`:''],
+    ['Sin coincidencia',miss.length,'búsquedas no encontradas'],
+    ['Rutas distintas',new Set(con.map(x=>x.o+'>'+x.d)).size,'consultadas en el periodo']
+  ].map(k=>`<div class="kpi"><span>${k[0]}</span><b>${nf.format(k[1])}</b><small>${esc(k[2])}</small></div>`).join('');
+
+  // Actividad diaria
+  const days=[]; const end=new Date(); end.setHours(0,0,0,0);
+  let n=biDays||Math.min(90,Math.max(7,Math.ceil((Date.now()-Math.min(...ev.map(x=>Date.parse(x.t)),Date.now()))/864e5)+1));
+  for(let i=n-1;i>=0;i--){const d=new Date(end-i*864e5);days.push(d.toLocaleDateString('en-CA'));}
+  const di=new Map(days.map((d,i)=>[d,{i:0,c:0}]));
+  ing.forEach(x=>{const o=di.get(new Date(x.t).toLocaleDateString('en-CA'));if(o)o.i++;});
+  con.forEach(x=>{const o=di.get(new Date(x.t).toLocaleDateString('en-CA'));if(o)o.c++;});
+  const W=Math.max(420,$('biDaily').clientWidth||700,days.length*8),H=150,pad=22,bw=(W-pad)/days.length,mx=Math.max(1,...[...di.values()].map(v=>Math.max(v.i,v.c)));
+  let svg=`<svg viewBox="0 0 ${W} ${H+18}" role="img" aria-label="Ingresos y consultas por día">`;
+  [0,.5,1].forEach(f=>{const y=H-f*(H-10);svg+=`<line x1="${pad}" x2="${W}" y1="${y}" y2="${y}" stroke="var(--line)"/><text x="0" y="${y+3}">${Math.round(mx*f)}</text>`;});
+  days.forEach((d,i)=>{const v=di.get(d),x=pad+i*bw,w=Math.max(1,bw/2-1);
+    const h1=v.i/mx*(H-10),h2=v.c/mx*(H-10);
+    svg+=`<rect x="${x+1}" y="${H-h1}" width="${w}" height="${h1}" fill="var(--navy)" opacity=".85"><title>${d}: ${v.i} ingresos</title></rect><rect x="${x+1+w}" y="${H-h2}" width="${w}" height="${h2}" fill="var(--green)"><title>${d}: ${v.c} consultas</title></rect>`;
+    if(i%Math.ceil(days.length/10)===0) svg+=`<text x="${x}" y="${H+14}">${d.slice(5)}</text>`;});
+  $('biDaily').innerHTML=svg+'</svg>';
+
+  rank('biRutas',count(con,x=>x.o&&x.d?`${x.o} → ${x.d}`:'',x=>x.c),r=>`${r.x.size} persona${r.x.size===1?'':'s'} · última ${fdt(r.last)}`);
+  const us=new Map();
+  ev.filter(x=>x.c).forEach(x=>{const o=us.get(x.c)||{k:x.n||x.c,n:0,q:0,last:'',p:x.p};if(x.e==='ingreso'||x.e==='reingreso')o.n++;if(x.e==='consulta')o.q++;if(x.t>o.last)o.last=x.t;if(x.n)o.k=x.n;us.set(x.c,o);});
+  rank('biUsers',[...us.values()].sort((a,b)=>b.n-a.n||b.q-a.q),r=>`${esc(r.p||'')} · ${nf.format(r.q)} consultas · último ${fdt(r.last)}`);
+  rank('biMat',count(con,x=>x.m));
+  rank('biOri',count(con,x=>x.o));
+  rank('biDes',count(con,x=>x.d));
+  rank('biMiss',count(miss,x=>x.q?`${x.s}: “${x.q}”`:''),r=>`última ${fdt(r.last)}`);
+  const act=ing.concat(con);
+  const hrs=Array(24).fill(0); act.forEach(x=>hrs[new Date(x.t).getHours()]++);
+  mini('biHora',hrs,hrs.map((_,i)=>String(i)));
+  const dw=Array(7).fill(0); act.forEach(x=>dw[(new Date(x.t).getDay()+6)%7]++);
+  mini('biDow',dw,['Lun','Mar','Mié','Jue','Vie','Sáb','Dom']);
+  rank('biDev',count(con,x=>x.mod?'Consultas en Fletes '+x.mod:'').concat(count(ing,x=>x.dev),count(ing,x=>x.p?'Perfil '+x.p:'')).sort((a,b)=>b.n-a.n));
+  const det=x=>x.e==='consulta'?`${x.mod?x.mod+': ':''}${x.o} → ${x.d} · ${x.m} (${x.r} tarifas)`:x.e==='sin_resultado'?`${x.s}: “${x.q}”`:(x.r||'');
+  $('biRecent').innerHTML=ev.slice(0,60).map(x=>`<tr><td class="mono">${esc(new Date(x.t).toLocaleString('es-CO'))}</td><td>${esc(x.n||x.c||'—')}</td><td class="${x.e==='ingreso'||x.e==='reingreso'?'ok':''}">${esc(EVN[x.e]||x.e)}</td><td>${esc(det(x))}</td></tr>`).join('')||'<tr><td colspan="4">Sin eventos en el periodo.</td></tr>';
+}
+$('biPer').addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;
+  const prev=biDays;biDays=+b.dataset.d;[...$('biPer').children].forEach(x=>x.setAttribute('aria-pressed',x===b));
+  if(biDays===0||(prev!==0&&biDays>prev)) await biLoad(); else biRender();});
+$('biRefresh').onclick=biLoad;
+$('biCsv').onclick=()=>{
+  const since=biDays?Date.now()-biDays*864e5:0, ev=(EV||[]).filter(x=>Date.parse(x.t)>=since);
+  const cols=['t','e','c','n','p','dev','mod','o','d','m','ve','r','fmin','fmax','s','q'];
+  download('indicadores_fletes.csv',[cols.join(';')].concat(ev.map(x=>cols.map(c=>`"${String(x[c]??'').replace(/"/g,'""')}"`).join(';'))).join('\r\n'));
+};
+function download(name,text){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+text],{type:'text/csv;charset=utf-8'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);}
+
+/* Diálogo genérico: devuelve los valores del formulario o null */
+function modal(title,html,okText,onlyOk){
+  return new Promise(res=>{
+    const d=$('dlg'),f=$('dlgForm');
+    f.innerHTML=`<h3>${esc(title)}</h3>${html}<div class="btns"><button class="btn" value="ok">${esc(okText)}</button>${onlyOk?'':'<button class="btn ghost" value="cancel" formnovalidate>Cancelar</button>'}</div>`;
+    d.onclose=()=>{if(d.returnValue!=='ok')return res(null);const o={};new FormData(f).forEach((v,k)=>o[k]=v);f.querySelectorAll('input[type=checkbox]').forEach(c=>o[c.name]=c.checked);res(o);};
+    d.returnValue='';d.showModal();
+  });
+}
+
+/* ------------------------- Navegación ------------------------- */
+function show(v){
+  if(!CAN[PROF].includes(v)) v=CAN[PROF][0];
+  const view=v==='log'||v==='gen'?'chat':v;
+  ['chat','tab','bi','usr'].forEach(x=>$('v-'+x).hidden=x!==view);
+  VIEWS.forEach(x=>$('t-'+x).setAttribute('aria-selected',x===v));
+  if(view==='chat'&&v!==MOD) setMod(v);
+  if(v==='tab') renderTab();
+  if(v==='bi') (EV?biRender():biLoad());
+  if(v==='usr') usrLoad();
+}
+
+/* ------------------------- Usuarios (administrador · Auth0 vía Worker) ------------------------- */
+let USRS=null;
+const PERF_EDIT=['Consulta','Profesional'];
+const jsonOpt=(method,body)=>({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+const fdate=t=>t?new Date(t).toLocaleString('es-CO',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}):'Nunca';
+function umsg(err,ok){$('umsg').textContent=err||'';$('uok').textContent=ok||'';}
+async function usrLoad(keepMsg){
+  if(keepMsg!==true) umsg();
+  $('usrInfo').textContent='Cargando…';
+  try{USRS=(await (await api('/api/usuarios')).json()).usuarios||[];usrRender();}
+  catch(e){$('usrInfo').textContent='';umsg('No se pudo cargar la lista: '+e.message);}
+}
+function usrRender(){
+  if(!USRS) return;
+  const q=norm($('u-q').value);
+  const rows=USRS.filter(x=>!q||norm(x.email+' '+x.nombre+' '+x.perfil).includes(q))
+    .sort((a,b)=>(a.perfil==='Administrador'?-1:0)-(b.perfil==='Administrador'?-1:0)||a.email.localeCompare(b.email));
+  $('usrBody').innerHTML=rows.map(x=>{
+    const admin=x.perfil==='Administrador', yo=x.email===USER;
+    const est=x.bloqueado?'<span class="tag off">Bloqueado</span>':!x.perfil?'<span class="tag new">Sin perfil</span>':'<span class="tag on">Activo</span>';
+    const perf=admin?`<b>Administrador</b>`:`<select class="inp" data-a="perfil" data-id="${esc(x.id)}" style="padding:4px 6px;font-size:13px">${(x.perfil?[]:['']).concat(PERF_EDIT).map(p=>`<option${p===x.perfil?' selected':''} value="${p}">${p||'(sin perfil)'}</option>`).join('')}</select>`;
+    const acts=admin||yo?'<span class="note">Se gestiona en Auth0</span>':
+      `<button type="button" data-a="nombre" data-id="${esc(x.id)}">Nombre</button><button type="button" data-a="bloq" data-id="${esc(x.id)}">${x.bloqueado?'Desbloquear':'Bloquear'}</button><button type="button" class="del" data-a="del" data-id="${esc(x.id)}">Eliminar</button>`;
+    return `<tr><td class="mono">${esc(x.email)}</td><td>${esc(x.nombre||'—')}</td><td>${perf}</td><td>${est}</td><td>${esc(fdate(x.ultimo))}</td><td><div class="acts">${acts}</div></td></tr>`;
+  }).join('')||'<tr><td colspan="6">Sin personas.</td></tr>';
+  const act=USRS.filter(x=>!x.bloqueado&&x.perfil);
+  $('usrInfo').textContent=`${act.length} activas · ${act.filter(x=>x.perfil==='Administrador').length} administrador · ${act.filter(x=>x.perfil==='Profesional').length} profesionales · ${act.filter(x=>x.perfil==='Consulta').length} consulta · ${USRS.filter(x=>x.bloqueado).length} bloqueadas · ${USRS.filter(x=>!x.perfil).length} sin perfil`;
+}
+const perfDesc=()=>$('perfDesc').textContent=PERFILES[$('a-p').value];
+$('a-p').onchange=perfDesc;perfDesc();
+$('u-q').oninput=usrRender;
+$('u-ref').onclick=usrLoad;
+$('addForm').addEventListener('submit',async e=>{
+  e.preventDefault();umsg();$('a-go').disabled=true;
+  try{
+    const r=await (await api('/api/usuarios',jsonOpt('POST',{email:$('a-e').value,nombre:$('a-n').value,perfil:$('a-p').value}))).json();
+    $('addForm').reset();perfDesc();
+    umsg('',`${r.existia?'Actualizado':'Agregado'}: ${r.email} (${r.perfil}). Ya puede ingresar con su correo.`);
+    await usrLoad(true);
+  }catch(err){umsg(err.message);}finally{$('a-go').disabled=false;}
+});
+$('usrBody').addEventListener('change',async e=>{
+  const s=e.target.closest('select[data-a="perfil"]');if(!s||!s.value)return;
+  const x=USRS.find(u=>u.id===s.dataset.id);umsg();s.disabled=true;
+  try{await api('/api/usuarios/'+encodeURIComponent(x.id),jsonOpt('PATCH',{perfil:s.value}));x.perfil=s.value;umsg('',`Perfil de ${x.email}: ${s.value}.`);usrRender();}
+  catch(err){umsg(err.message);usrRender();}
+});
+$('usrBody').addEventListener('click',async e=>{
+  const b=e.target.closest('button[data-a]');if(!b)return;
+  const x=USRS.find(u=>u.id===b.dataset.id);if(!x)return;umsg();
+  try{
+    if(b.dataset.a==='nombre'){
+      const r=await modal('Cambiar nombre',`<label class="f">Nombre<input class="inp" name="n" value="${esc(x.nombre)}" required></label>`,'Guardar');
+      if(!r)return; await api('/api/usuarios/'+encodeURIComponent(x.id),jsonOpt('PATCH',{nombre:r.n}));x.nombre=r.n.trim();umsg('','Nombre actualizado.');
+    }else if(b.dataset.a==='bloq'){
+      const nuevo=!x.bloqueado;
+      if(!await modal(nuevo?'Bloquear persona':'Desbloquear persona',`<p style="margin:0"><b>${esc(x.email)}</b> ${nuevo?'no podrá ingresar. Su sesión actual vence en máximo 1 hora.':'podrá volver a ingresar.'}</p>`,nuevo?'Bloquear':'Desbloquear'))return;
+      await api('/api/usuarios/'+encodeURIComponent(x.id),jsonOpt('PATCH',{bloqueado:nuevo}));x.bloqueado=nuevo;umsg('',`${x.email} ${nuevo?'bloqueado':'desbloqueado'}.`);
+    }else if(b.dataset.a==='del'){
+      if(!await modal('Eliminar persona',`<p style="margin:0">Se elimina <b>${esc(x.email)}</b> de Auth0 y pierde el acceso. No se puede deshacer; para volver a darle acceso hay que agregarla de nuevo.</p>`,'Eliminar'))return;
+      await api('/api/usuarios/'+encodeURIComponent(x.id),{method:'DELETE'});USRS=USRS.filter(u=>u!==x);umsg('',`${x.email} eliminado.`);
+    }
+    usrRender();
+  }catch(err){umsg(err.message);}
+});
+/* Carga masiva: texto pegado desde Excel (tabulador), o separado por ; o , */
+function bulkRows(){
+  const def=$('bulkPerf').value,out=[],bad=[],seen=new Set();
+  $('bulkTxt').value.split(/\r?\n/).map(l=>l.trim()).filter(Boolean).forEach((l,i)=>{
+    const c=l.split(/\t|;|,/).map(s=>s.trim());
+    if(i===0&&/correo|email|mail/i.test(c[0]||'')) return;   // encabezado
+    const email=(c[0]||'').toLowerCase(), nombre=c[1]||'', p=norm(c[2]||'');
+    const perfil=/profes/.test(p)?'Profesional':/consult/.test(p)?'Consulta':def;
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)){bad.push(l);return;}
+    if(seen.has(email)) return; seen.add(email);
+    out.push({email,nombre,perfil});
+  });
+  return {out,bad};
+}
+function bulkPreview(){
+  const b=bulkRows();
+  $('bulkPrev').innerHTML=b.out.length||b.bad.length?`<b>${b.out.length}</b> personas listas`+(b.bad.length?` · ${b.bad.length} líneas sin correo válido (se omiten)`:'')+(b.out.length?`<br>Ej.: ${b.out.slice(0,3).map(x=>esc(x.email)+' ('+x.perfil+')').join(', ')}`:''):'';
+  $('bulkGo').disabled=!b.out.length;
+}
+$('bulkTxt').oninput=bulkPreview;$('bulkPerf').onchange=bulkPreview;
+$('bulkGo').onclick=async()=>{
+  const b=bulkRows();if(!b.out.length)return;
+  if(!await modal('Carga masiva',`<p style="margin:0">Se darán acceso a <b>${b.out.length}</b> personas en Auth0. Las que ya existan se actualizan con el nombre y perfil indicados.</p><p class="note" style="margin:0">No cierre la página mientras termina.</p>`,'Crear accesos'))return;
+  $('bulkGo').disabled=true;$('bulkBar').hidden=false;$('bulkMsg').textContent='';umsg();
+  const bar=$('bulkBar').firstElementChild,fallas=[];let ok=0;
+  for(let i=0;i<b.out.length;i++){
+    const x=b.out[i];
+    for(let intento=0;intento<3;intento++){
+      try{await api('/api/usuarios',jsonOpt('POST',x));ok++;break;}
+      catch(err){if(err.status===429&&intento<2){await new Promise(r=>setTimeout(r,3000));continue;}fallas.push(`${x.email}: ${err.message}`);break;}
+    }
+    bar.style.width=((i+1)/b.out.length*100)+'%';$('bulkPrev').textContent=`Procesando ${i+1} de ${b.out.length}…`;
+    await new Promise(r=>setTimeout(r,400));      // respeta el límite de la API de Auth0
+  }
+  $('bulkBar').hidden=true;bar.style.width='0';
+  $('bulkPrev').innerHTML=`✔ ${ok} accesos creados o actualizados.`;
+  $('bulkMsg').innerHTML=fallas.length?`No se pudieron procesar ${fallas.length}:<br>`+fallas.map(esc).join('<br>'):'';
+  if(!fallas.length) $('bulkTxt').value='';
+  $('bulkGo').disabled=false;await usrLoad(true);
+};
+$('u-csv').onclick=()=>download('personas_fletes.csv',['correo;nombre;perfil;estado;ultimo_ingreso;ingresos'].concat((USRS||[]).map(x=>[x.email,x.nombre,x.perfil,x.bloqueado?'Bloqueado':x.perfil?'Activo':'Sin perfil',x.ultimo||'',x.ingresos].map(v=>`"${String(v).replace(/"/g,'""')}"`).join(';'))).join('\r\n'));
+document.querySelector('nav.tabs').addEventListener('click',e=>{const b=e.target.closest('button');if(b)show(b.dataset.v);});
+function start(){
+  $('login').hidden=true;$('app').hidden=false;
+  $('whoName').innerHTML=`${esc(NAME)} <span class="pill">${esc(PROF)}</span>`;
+  VIEWS.forEach(x=>$('t-'+x).hidden=!CAN[PROF].includes(x));
+  build();initTab();MOD='';show(CAN[PROF][0]);
+}
+
+init();

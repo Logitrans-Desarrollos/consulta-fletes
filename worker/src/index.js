@@ -1,0 +1,413 @@
+/* =====================================================================
+   API de Consulta de Fletes · Cloudflare Worker (sin dependencias)
+
+   Qué hace:
+   1. Valida el token de acceso de Auth0 (firma RS256, emisor, audiencia,
+      vencimiento) en cada petición.
+   2. Lee data/fletes.enc.json desde GitHub y lo descifra con DATA_KEY.
+      La clave NUNCA sale del Worker: el navegador recibe solo las tarifas,
+      y solo si el token tiene el permiso read:fletes.
+   3. Guarda y entrega los eventos de uso (indicadores) en Cloudflare D1.
+   4. Gestión de usuarios (solo permiso admin:usuarios): crea, cambia perfil,
+      bloquea y elimina personas en Auth0 con una app de servicio (M2M).
+      Desde la página solo se asignan los perfiles Consulta y Profesional;
+      el rol Administrador se asigna únicamente en el panel de Auth0.
+
+   Variables (Settings → Variables and Secrets):
+     AUTH0_DOMAIN     ej. logitrans-fletes.us.auth0.com           (texto)
+     AUTH0_AUDIENCE   ej. https://api.consulta-fletes              (texto)
+     ALLOWED_ORIGINS  ej. https://logitrans-desarrollos.github.io  (texto, separadas por coma)
+     DATA_REPO        ej. Logitrans-Desarrollos/consulta-fletes    (texto)
+     DATA_BRANCH      main                                         (texto, opcional)
+     DATA_PATH        data/fletes.enc.json                         (texto, opcional)
+     DATA_KEY         clave AES-256 en base64                      (SECRET)
+     GITHUB_TOKEN     token de solo lectura, solo si el repo es privado (SECRET, opcional)
+     AUTH0_MGMT_CLIENT_ID      Client ID de la app M2M "Worker Fletes"  (texto)
+     AUTH0_MGMT_CLIENT_SECRET  Client Secret de esa app                 (SECRET)
+     ROLE_CONSULTA / ROLE_PROFESIONAL / ROLE_ADMIN  ids de rol (rol_…)  (texto)
+     BOOTSTRAP_ADMIN_EMAIL     solo para crear el primer administrador; bórrela después (texto, opcional)
+   Enlace (Bindings):
+     DB               base de datos D1 con worker/schema.sql
+   ===================================================================== */
+
+const PERM = { fletes: 'read:fletes', bi: 'read:indicadores', admin: 'admin:usuarios' };
+const EVENTOS = new Set(['ingreso', 'reingreso', 'consulta', 'sin_resultado', 'salida']);
+// Campos que el navegador puede mandar en un evento (todo lo demás se descarta)
+const CAMPOS = { dev: 20, mod: 20, o: 160, d: 160, m: 80, op: 80, ve: 80, opr: 120, s: 40, q: 120, r: 60, fmin: 0, fmax: 0 };
+const DATA_TTL_MS = 120_000;   // cuánto tiempo se reutilizan las tarifas descifradas en memoria
+const JWKS_TTL_MS = 3_600_000;
+
+let jwksCache = null;          // { at, keys: Map(kid → CryptoKey) }
+let dataCache = null;          // { at, etag, gz, act, n, h }
+let dataKeyCache = null;       // { raw, key }
+
+export default {
+  async fetch(req, env, ctx) {
+    const origin = req.headers.get('Origin') || '';
+    const allowed = allowedOrigin(origin, env);
+    try {
+      if (req.method === 'OPTIONS') return preflight(allowed);
+      const url = new URL(req.url);
+      const route = `${req.method} ${url.pathname.replace(/\/+$/, '')}`;
+      if (route === 'GET /api/salud') return json({ ok: true }, 200, allowed);
+      if (route === 'POST /api/bootstrap') return await bootstrap(env, allowed);
+
+      // A partir de aquí todo exige origen permitido y token válido
+      if (origin && !allowed) return json({ error: 'Origen no permitido' }, 403, null);
+      const user = await authenticate(req, env);
+      if (!user.perms.has(PERM.fletes)) return json({ error: 'Su usuario no tiene acceso a las tarifas.' }, 403, allowed);
+
+      // Gestión de usuarios: /api/usuarios y /api/usuarios/<id>
+      const mu = /^\/api\/usuarios(?:\/([^/]+))?$/.exec(url.pathname.replace(/\/+$/, ''));
+      if (mu) {
+        if (!user.perms.has(PERM.admin)) return json({ error: 'Solo el administrador gestiona usuarios.' }, 403, allowed);
+        const id = mu[1] ? decodeURIComponent(mu[1]) : null;
+        if (!id && req.method === 'GET') return json({ usuarios: await listarUsuarios(env) }, 200, allowed);
+        if (!id && req.method === 'POST') return json(await crearUsuario(env, await leerJson(req), false), 200, allowed);
+        if (id && req.method === 'PATCH') return json(await editarUsuario(env, id, await leerJson(req), user), 200, allowed);
+        if (id && req.method === 'DELETE') return json(await eliminarUsuario(env, id, user), 200, allowed);
+        return json({ error: 'No encontrado' }, 404, allowed);
+      }
+
+      switch (route) {
+        case 'GET /api/yo':
+          return json({ nombre: user.name, email: user.email, perfil: user.perfil, permisos: [...user.perms] }, 200, allowed);
+        case 'GET /api/fletes':
+          return await fletes(env, allowed);
+        case 'POST /api/eventos':
+          return await guardarEvento(req, env, user, allowed);
+        case 'GET /api/eventos':
+          if (!user.perms.has(PERM.bi)) return json({ error: 'Sin permiso para ver indicadores.' }, 403, allowed);
+          return await leerEventos(url, env, allowed);
+        default:
+          return json({ error: 'No encontrado' }, 404, allowed);
+      }
+    } catch (e) {
+      if (e instanceof HttpError) return json({ error: e.message }, e.status, allowed);
+      console.error(e && e.stack || e);
+      return json({ error: 'Error interno' }, 500, allowed);
+    }
+  },
+};
+
+/* ---------------------------- Utilidades ---------------------------- */
+class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+
+function allowedOrigin(origin, env) {
+  if (!origin) return null;
+  const list = String(env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+  return list.includes(origin) ? origin : null;
+}
+function baseHeaders(allowed) {
+  const h = {
+    'Cache-Control': 'no-store, private',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+    'Vary': 'Origin',
+  };
+  if (allowed) {
+    h['Access-Control-Allow-Origin'] = allowed;
+    h['Access-Control-Expose-Headers'] = 'X-Actualizado, X-Tarifas';
+  }
+  return h;
+}
+function preflight(allowed) {
+  if (!allowed) return new Response(null, { status: 403 });
+  return new Response(null, {
+    status: 204,
+    headers: {
+      ...baseHeaders(allowed),
+      'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+      'Access-Control-Max-Age': '3600',
+    },
+  });
+}
+function json(obj, status, allowed) {
+  return new Response(JSON.stringify(obj), { status, headers: { ...baseHeaders(allowed), 'Content-Type': 'application/json; charset=utf-8' } });
+}
+const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const b64url = s => b64(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
+const dec = new TextDecoder();
+
+/* ---------------------------- Auth0 (JWT) ---------------------------- */
+async function jwks(env, force) {
+  if (!force && jwksCache && Date.now() - jwksCache.at < JWKS_TTL_MS) return jwksCache.keys;
+  const r = await fetch(`https://${env.AUTH0_DOMAIN}/.well-known/jwks.json`, { cf: { cacheTtl: 600 } });
+  if (!r.ok) throw new Error('JWKS ' + r.status);
+  const keys = new Map();
+  for (const k of (await r.json()).keys || []) {
+    if (k.kty !== 'RSA' || (k.use && k.use !== 'sig')) continue;
+    keys.set(k.kid, await crypto.subtle.importKey('jwk', { kty: 'RSA', n: k.n, e: k.e, alg: 'RS256', ext: true },
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']));
+  }
+  jwksCache = { at: Date.now(), keys };
+  return keys;
+}
+
+async function authenticate(req, env) {
+  if (!env.AUTH0_DOMAIN || !env.AUTH0_AUDIENCE) throw new Error('Faltan AUTH0_DOMAIN / AUTH0_AUDIENCE');
+  const m = /^Bearer\s+([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(req.headers.get('Authorization') || '');
+  if (!m) throw new HttpError(401, 'Falta el token de acceso.');
+  const [, h, p, s] = m;
+  let header, claims;
+  try { header = JSON.parse(dec.decode(b64url(h))); claims = JSON.parse(dec.decode(b64url(p))); }
+  catch { throw new HttpError(401, 'Token mal formado.'); }
+  if (header.alg !== 'RS256' || !header.kid) throw new HttpError(401, 'Algoritmo de token no permitido.');
+
+  let keys = await jwks(env, false);
+  if (!keys.has(header.kid)) keys = await jwks(env, true);   // rotación de llaves en Auth0
+  const key = keys.get(header.kid);
+  if (!key) throw new HttpError(401, 'Llave del token desconocida.');
+  const ok = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, b64url(s), new TextEncoder().encode(`${h}.${p}`));
+  if (!ok) throw new HttpError(401, 'Firma del token inválida.');
+
+  const now = Math.floor(Date.now() / 1000), skew = 30;
+  const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+  if (claims.iss !== `https://${env.AUTH0_DOMAIN}/`) throw new HttpError(401, 'Emisor del token inválido.');
+  if (!aud.includes(env.AUTH0_AUDIENCE)) throw new HttpError(401, 'Audiencia del token inválida.');
+  if (typeof claims.exp !== 'number' || claims.exp < now - skew) throw new HttpError(401, 'Sesión vencida.');
+  if (typeof claims.nbf === 'number' && claims.nbf > now + skew) throw new HttpError(401, 'Token aún no válido.');
+  if (!claims.sub) throw new HttpError(401, 'Token sin usuario.');
+
+  const perms = new Set(Array.isArray(claims.permissions) ? claims.permissions : []);
+  const ns = 'https://consulta-fletes/';
+  const email = String(claims[ns + 'email'] || '').slice(0, 160);
+  return {
+    sub: claims.sub,
+    email,
+    name: String(claims[ns + 'name'] || email || claims.sub).slice(0, 120),
+    perms,
+    perfil: perms.has(PERM.admin) ? 'Administrador' : perms.has(PERM.bi) ? 'Profesional' : 'Consulta',
+  };
+}
+
+/* ---------------------------- Tarifas ---------------------------- */
+async function dataKey(env) {
+  const raw = env.DATA_KEY;
+  if (!raw) throw new Error('Falta el secret DATA_KEY');
+  if (dataKeyCache && dataKeyCache.raw === raw) return dataKeyCache.key;
+  const bytes = b64(raw.trim());
+  if (bytes.length !== 32) throw new Error('DATA_KEY debe ser de 32 bytes en base64');
+  const key = await crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['decrypt']);
+  dataKeyCache = { raw, key };
+  return key;
+}
+
+async function fetchEncrypted(env) {
+  const repo = env.DATA_REPO, branch = env.DATA_BRANCH || 'main', path = env.DATA_PATH || 'data/fletes.enc.json';
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo || '')) throw new Error('DATA_REPO inválido');
+  const headers = { 'User-Agent': 'consulta-fletes-worker' };
+  if (dataCache && dataCache.etag) headers['If-None-Match'] = dataCache.etag;
+  let url;
+  if (env.GITHUB_TOKEN) {        // repo privado: API de contenidos con token de solo lectura
+    url = `https://api.github.com/repos/${repo}/contents/${path}?ref=${encodeURIComponent(branch)}`;
+    headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
+    headers.Accept = 'application/vnd.github.raw+json';
+  } else {                       // repo público
+    url = `https://raw.githubusercontent.com/${repo}/${branch}/${path}`;
+  }
+  const r = await fetch(url, { headers, cf: { cacheTtl: 60 } });
+  if (r.status === 304) return null;
+  if (!r.ok) throw new Error(`GitHub ${r.status} al leer ${path}`);
+  return { etag: r.headers.get('ETag'), body: await r.json() };
+}
+
+async function tarifas(env) {
+  if (dataCache && dataCache.k !== env.DATA_KEY) dataCache = null;   // cambió la clave
+  if (dataCache && Date.now() - dataCache.at < DATA_TTL_MS) return dataCache;
+  const f = await fetchEncrypted(env);
+  if (!f) { dataCache.at = Date.now(); return dataCache; }
+  const enc = f.body;
+  if (!enc || !enc.iv || !enc.ct) throw new Error('Archivo de tarifas con formato inesperado');
+  let gz;
+  try {
+    gz = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(enc.iv) }, await dataKey(env), b64(enc.ct));
+  } catch {
+    throw new Error('DATA_KEY no abre el archivo de tarifas (¿Databricks cifró con otra clave?)');
+  }
+  dataCache = { at: Date.now(), k: env.DATA_KEY, etag: f.etag, gz, act: String(enc.act || ''), n: String(enc.n || '') };
+  return dataCache;
+}
+
+async function fletes(env, allowed) {
+  const d = await tarifas(env);
+  return new Response(d.gz.slice(0), {
+    status: 200,
+    headers: { ...baseHeaders(allowed), 'Content-Type': 'application/octet-stream', 'X-Actualizado': d.act, 'X-Tarifas': d.n },
+  });
+}
+
+/* ---------------------------- Indicadores (D1) ---------------------------- */
+function limpiar(data) {
+  const out = {};
+  if (!data || typeof data !== 'object') return out;
+  for (const [k, max] of Object.entries(CAMPOS)) {
+    const v = data[k];
+    if (v == null) continue;
+    if (max === 0) { const n = Number(v); if (Number.isFinite(n)) out[k] = n; }
+    else out[k] = String(v).slice(0, max);
+  }
+  return out;
+}
+
+async function guardarEvento(req, env, user, allowed) {
+  if (!env.DB) return json({ ok: false, error: 'Registro no configurado' }, 200, allowed);
+  const len = Number(req.headers.get('Content-Length') || 0);
+  if (len > 4096) throw new HttpError(413, 'Evento demasiado grande.');
+  let body;
+  try { body = JSON.parse((await req.text()).slice(0, 4096)); } catch { throw new HttpError(400, 'JSON inválido.'); }
+  if (!EVENTOS.has(body.e)) throw new HttpError(400, 'Tipo de evento no permitido.');
+  // Identidad y perfil salen del token, nunca del navegador
+  await env.DB.prepare('INSERT INTO eventos (t, e, sub, email, nombre, perfil, datos) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)')
+    .bind(new Date().toISOString(), body.e, user.sub, user.email, user.name, user.perfil, JSON.stringify(limpiar(body.d)))
+    .run();
+  return json({ ok: true }, 200, allowed);
+}
+
+async function leerEventos(url, env, allowed) {
+  if (!env.DB) return json({ eventos: [], central: false }, 200, allowed);
+  const dias = Math.max(0, Math.min(3650, parseInt(url.searchParams.get('dias') || '30', 10) || 0));
+  const desde = dias ? new Date(Date.now() - dias * 864e5).toISOString() : '0000';
+  const { results } = await env.DB.prepare(
+    'SELECT t, e, email, nombre, perfil, datos FROM eventos WHERE t >= ?1 ORDER BY t DESC LIMIT 50000'
+  ).bind(desde).all();
+  const eventos = results.map(r => {
+    let d = {}; try { d = JSON.parse(r.datos || '{}'); } catch {}
+    return { ...d, t: r.t, e: r.e, c: r.email, n: r.nombre, p: r.perfil };
+  });
+  return json({ eventos, central: true }, 200, allowed);
+}
+
+/* ---------------------------- Usuarios (Auth0 Management API) ---------------------------- */
+const EMAIL_RE = /^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']{2,}$/;
+const ID_RE = /^email\|[A-Za-z0-9_-]{6,64}$/;
+let mgmtCache = null;          // { t, exp } token de la app de servicio, solo en memoria
+
+async function leerJson(req) {
+  const len = Number(req.headers.get('Content-Length') || 0);
+  if (len > 8192) throw new HttpError(413, 'Solicitud demasiado grande.');
+  try { return JSON.parse((await req.text()).slice(0, 8192) || '{}'); } catch { throw new HttpError(400, 'JSON inválido.'); }
+}
+function roles(env) {
+  const r = { Consulta: env.ROLE_CONSULTA, Profesional: env.ROLE_PROFESIONAL, Administrador: env.ROLE_ADMIN };
+  if (!r.Consulta || !r.Profesional || !r.Administrador) throw new HttpError(503, 'Faltan los ids de rol en el Worker.');
+  return r;
+}
+async function mgmtToken(env) {
+  if (mgmtCache && mgmtCache.exp > Date.now() + 60_000) return mgmtCache.t;
+  if (!env.AUTH0_MGMT_CLIENT_ID || !env.AUTH0_MGMT_CLIENT_SECRET) throw new HttpError(503, 'La gestión de usuarios no está configurada en el Worker.');
+  const r = await fetch(`https://${env.AUTH0_DOMAIN}/oauth/token`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ grant_type: 'client_credentials', client_id: env.AUTH0_MGMT_CLIENT_ID,
+      client_secret: env.AUTH0_MGMT_CLIENT_SECRET, audience: `https://${env.AUTH0_DOMAIN}/api/v2/` }),
+  });
+  if (!r.ok) throw new Error('Auth0 no entregó token de administración: ' + r.status);
+  const j = await r.json();
+  mgmtCache = { t: j.access_token, exp: Date.now() + (j.expires_in || 3600) * 1000 };
+  return mgmtCache.t;
+}
+async function mgmt(env, method, path, body) {
+  const r = await fetch(`https://${env.AUTH0_DOMAIN}/api/v2${path}`, {
+    method, headers: { Authorization: 'Bearer ' + await mgmtToken(env), 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (r.status === 204) return null;
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    if (r.status === 429) throw new HttpError(429, 'Auth0 está limitando las solicitudes. Espere unos segundos e intente de nuevo.');
+    const e = new Error(`Auth0 ${r.status}: ${j.message || j.error || ''}`); e.auth0 = r.status; throw e;
+  }
+  return j;
+}
+const enc = s => encodeURIComponent(s);
+async function rolesDe(env, id) { return (await mgmt(env, 'GET', `/users/${enc(id)}/roles`)).map(r => r.id); }
+async function ponerRol(env, id, perfil) {
+  const R = roles(env), destino = R[perfil], nuestros = Object.values(R);
+  const actuales = await rolesDe(env, id);
+  const quitar = actuales.filter(r => nuestros.includes(r) && r !== destino);
+  if (quitar.length) await mgmt(env, 'DELETE', `/users/${enc(id)}/roles`, { roles: quitar });
+  if (!actuales.includes(destino)) await mgmt(env, 'POST', `/users/${enc(id)}/roles`, { roles: [destino] });
+}
+async function protegido(env, id, user) {
+  if (!ID_RE.test(id)) throw new HttpError(400, 'Usuario inválido.');
+  if (id === user.sub) throw new HttpError(403, 'Su propio usuario se administra en Auth0.');
+  if ((await rolesDe(env, id)).includes(roles(env).Administrador)) throw new HttpError(403, 'Los administradores solo se modifican en el panel de Auth0.');
+}
+
+async function listarUsuarios(env) {
+  const R = roles(env), perfilDe = new Map();
+  for (const [perfil, rid] of Object.entries(R)) {
+    for (let page = 0; page < 20; page++) {
+      const us = await mgmt(env, 'GET', `/roles/${enc(rid)}/users?per_page=100&page=${page}`);
+      us.forEach(u => perfilDe.set(u.user_id, perfil));
+      if (us.length < 100) break;
+    }
+  }
+  const out = [], q = enc('identities.connection:"email"');
+  const campos = 'user_id,email,name,user_metadata,blocked,last_login,logins_count,created_at';
+  for (let page = 0; page < 10; page++) {
+    const us = await mgmt(env, 'GET', `/users?per_page=100&page=${page}&q=${q}&search_engine=v3&fields=${campos}&include_fields=true&sort=email:1`);
+    for (const u of us) out.push({
+      id: u.user_id, email: u.email || '', nombre: (u.user_metadata && u.user_metadata.nombre) || '',
+      perfil: perfilDe.get(u.user_id) || '', bloqueado: !!u.blocked,
+      ultimo: u.last_login || '', ingresos: u.logins_count || 0, creado: u.created_at || '',
+    });
+    if (us.length < 100) break;
+  }
+  return out;
+}
+
+async function crearUsuario(env, datos, permitirAdmin) {
+  const email = String(datos.email || '').trim().toLowerCase();
+  const nombre = String(datos.nombre || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+  const perfil = String(datos.perfil || '');
+  if (!EMAIL_RE.test(email) || email.length > 160) throw new HttpError(400, `Correo inválido: ${email || '(vacío)'}`);
+  const validos = permitirAdmin ? ['Consulta', 'Profesional', 'Administrador'] : ['Consulta', 'Profesional'];
+  if (!validos.includes(perfil)) throw new HttpError(400, 'Perfil inválido. Use Consulta o Profesional.');
+  let u, existia = false;
+  try {
+    u = await mgmt(env, 'POST', '/users', { connection: 'email', email, email_verified: true, user_metadata: { nombre } });
+  } catch (e) {
+    if (e.auth0 !== 409) throw e;
+    existia = true;
+    const lista = await mgmt(env, 'GET', `/users-by-email?email=${enc(email)}`);
+    u = lista.find(x => (x.identities || []).some(i => i.connection === 'email'));
+    if (!u) throw new HttpError(409, 'Ese correo ya existe con otro tipo de ingreso.');
+    if (!permitirAdmin && (await rolesDe(env, u.user_id)).includes(roles(env).Administrador))
+      throw new HttpError(403, 'Ese correo es de un administrador; se gestiona en Auth0.');
+    if (nombre) await mgmt(env, 'PATCH', `/users/${enc(u.user_id)}`, { user_metadata: { nombre } });
+  }
+  await ponerRol(env, u.user_id, perfil);
+  return { ok: true, id: u.user_id, email, nombre, perfil, existia };
+}
+
+async function editarUsuario(env, id, datos, user) {
+  await protegido(env, id, user);
+  if (datos.perfil !== undefined) {
+    if (!['Consulta', 'Profesional'].includes(datos.perfil)) throw new HttpError(400, 'Perfil inválido. Use Consulta o Profesional.');
+    await ponerRol(env, id, datos.perfil);
+  }
+  const patch = {};
+  if (datos.nombre !== undefined) patch.user_metadata = { nombre: String(datos.nombre).trim().replace(/\s+/g, ' ').slice(0, 120) };
+  if (datos.bloqueado !== undefined) patch.blocked = !!datos.bloqueado;
+  if (Object.keys(patch).length) await mgmt(env, 'PATCH', `/users/${enc(id)}`, patch);
+  return { ok: true };
+}
+
+async function eliminarUsuario(env, id, user) {
+  await protegido(env, id, user);
+  await mgmt(env, 'DELETE', `/users/${enc(id)}`);
+  return { ok: true };
+}
+
+// Crea el primer administrador (BOOTSTRAP_ADMIN_EMAIL). No hace nada si ya existe un administrador.
+async function bootstrap(env, allowed) {
+  const email = String(env.BOOTSTRAP_ADMIN_EMAIL || '').trim().toLowerCase();
+  if (!email) return json({ error: 'No encontrado' }, 404, allowed);
+  const admins = await mgmt(env, 'GET', `/roles/${enc(roles(env).Administrador)}/users?per_page=1`);
+  if (admins.length) return json({ error: 'Ya existe un administrador.' }, 409, allowed);
+  const r = await crearUsuario(env, { email, nombre: env.BOOTSTRAP_ADMIN_NOMBRE || '', perfil: 'Administrador' }, true);
+  return json({ ok: true, email: r.email }, 200, allowed);
+}

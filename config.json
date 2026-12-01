@@ -1,12 +1,10 @@
 {
-  "repo": {
-    "owner": "Logitrans-Desarrollos",
-    "name": "consulta-fletes",
-    "branch": "main"
+  "auth0": {
+    "domain": "dev-675o1nvk4aavwsej.us.auth0.com",
+    "clientId": "BjgcFypOqDIqgc0wpZiN2WCqWkZzPTnJ",
+    "audience": "https://api.consulta-fletes"
   },
-  "registro": {
-    "url": ""
-  },
+  "api": "https://consulta-fletes-api.jrobledo91.workers.dev",
   "proveedor_propio": "1000000001",
   "nombre_propio": "Logitrans"
 }

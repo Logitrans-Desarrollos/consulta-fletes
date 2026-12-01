@@ -1,0 +1,28 @@
+# Solo se usa si despliega con la línea de comandos (npx wrangler deploy).
+# Si despliega desde el panel de Cloudflare, configure lo mismo allí (ver DESPLIEGUE.md).
+name = "consulta-fletes-api"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[vars]
+AUTH0_DOMAIN = "dev-675o1nvk4aavwsej.us.auth0.com"
+AUTH0_AUDIENCE = "https://api.consulta-fletes"
+ALLOWED_ORIGINS = "https://logitrans-desarrollos.github.io"
+DATA_REPO = "Logitrans-Desarrollos/consulta-fletes"
+DATA_BRANCH = "main"
+DATA_PATH = "data/fletes.enc.json"
+AUTH0_MGMT_CLIENT_ID = "X2YcRLWC6KYfAS0dBHPUZJXFJEuGhnPV"
+ROLE_CONSULTA = "rol_ZeCRqr2IiIk0qgy8"
+ROLE_PROFESIONAL = "rol_J8xzsWxyns4aWiWs"
+ROLE_ADMIN = "rol_Jjz1Co9PnKHecbgK"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "fletes-eventos"
+database_id = "95b50afc-bcaf-4c0a-b2a6-604258fd7488"
+
+# Secrets (no van aquí):
+#   npx wrangler secret put DATA_KEY
+#   npx wrangler secret put AUTH0_MGMT_CLIENT_SECRET
+#   npx wrangler secret put GITHUB_TOKEN   (solo si el repo es privado)
