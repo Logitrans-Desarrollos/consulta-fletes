@@ -37,7 +37,7 @@ En **Settings**:
 - Allowed Logout URLs: `https://logitrans-desarrollos.github.io/consulta-fletes/`
 - Allowed Web Origins: `https://logitrans-desarrollos.github.io`
 - **Refresh Token Rotation**: *Allow Refresh Token Rotation* = **On**
-- **Refresh Token Expiration**: *Absolute Expiration* = **On**, `604800` s (7 días) · *Inactivity Expiration* = **On**, `86400` s (1 día)
+- **Refresh Token Expiration**: *Absolute Expiration* = **On**, `86400` s (24 horas: la sesión se guarda 24 h desde el ingreso) · *Inactivity Expiration* = **On**, `86400` s
 - **Advanced Settings → Grant Types**: deje solo **Authorization Code** y **Refresh Token**.
 
 Copie el **Client ID** (lo usa el paso 4).

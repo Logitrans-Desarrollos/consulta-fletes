@@ -44,9 +44,10 @@ const redirectUri=()=>location.origin+location.pathname;
 const A=()=>CFG.auth0;
 let AT=null, ATexp=0, IDC=null;           // token de acceso solo en memoria
 
-async function login(remember){
+const SESION_MS=24*3600e3, SK='fl_inicio';    // la sesión se guarda 24 h desde el ingreso
+async function login(){
   const verifier=rnd(32), state=rnd(16), nonce=rnd(16);
-  store.set(sessionStorage,PK,JSON.stringify({verifier,state,nonce,remember:!!remember}));
+  store.set(sessionStorage,PK,JSON.stringify({verifier,state,nonce}));
   const q=new URLSearchParams({response_type:'code',client_id:A().clientId,redirect_uri:redirectUri(),
     scope:'openid profile email offline_access',audience:A().audience,state,nonce,
     code_challenge:await sha256u(verifier),code_challenge_method:'S256'});
@@ -59,16 +60,15 @@ async function tokenReq(body){
   if(!r.ok){const e=new Error(j.error_description||j.error||('Auth0 '+r.status));e.code=j.error;throw e;}
   return j;
 }
-function saveTokens(j,remember){
+function saveTokens(j,nuevoIngreso){
   AT=j.access_token; ATexp=Date.now()+((j.expires_in||3600)-60)*1000;
   if(j.id_token){try{IDC=JSON.parse(td.decode(b64uDec(j.id_token.split('.')[1])));}catch(e){IDC=null;}}
-  if(j.refresh_token){
-    // "Recordar": el refresh token (rotativo) queda en este navegador; si no, solo en esta pestaña.
-    const keep=remember===undefined?!!store.get(localStorage,RK):remember;
-    store.del(RK); store.set(keep?localStorage:sessionStorage,RK,j.refresh_token);
-  }
+  // El refresh token (rotativo) queda en este navegador; Auth0 lo vence a las 24 h del ingreso.
+  if(j.refresh_token){store.del(RK);store.set(localStorage,RK,j.refresh_token);}
+  if(nuevoIngreso) store.set(localStorage,SK,String(Date.now()));
 }
-function clearTokens(){AT=null;ATexp=0;IDC=null;store.del(RK);}
+function clearTokens(){AT=null;ATexp=0;IDC=null;store.del(RK);store.del(SK);}
+function sesionVencida(){const t=Number(store.get(localStorage,SK)||0);return !t||Date.now()-t>SESION_MS;}
 async function handleCallback(){
   const p=new URLSearchParams(location.search);
   if(!p.has('state')) return false;
@@ -77,15 +77,16 @@ async function handleCallback(){
   store.del(PK);
   if(p.get('error')) throw new Error(p.get('error_description')||p.get('error'));
   if(!saved||saved.state!==p.get('state')) throw new Error('La respuesta de ingreso no coincide con esta pestaña. Intente de nuevo.');
-  saveTokens(await tokenReq({grant_type:'authorization_code',code:p.get('code'),code_verifier:saved.verifier,redirect_uri:redirectUri()}),saved.remember);
+  saveTokens(await tokenReq({grant_type:'authorization_code',code:p.get('code'),code_verifier:saved.verifier,redirect_uri:redirectUri()}),true);
   if(!IDC||IDC.nonce!==saved.nonce){clearTokens();throw new Error('Respuesta de ingreso inválida. Intente de nuevo.');}
   return true;
 }
 let refreshing=null;
 function refresh(){
   if(refreshing) return refreshing;
-  const rt=store.get(localStorage,RK)||store.get(sessionStorage,RK);
+  const rt=store.get(localStorage,RK);
   if(!rt) return Promise.resolve(false);
+  if(sesionVencida()){clearTokens();return Promise.resolve(false);}   // pasaron 24 h: volver a ingresar
   refreshing=tokenReq({grant_type:'refresh_token',refresh_token:rt}).then(j=>{saveTokens(j);return true;})
     .catch(()=>{clearTokens();return false;}).finally(()=>{refreshing=null;});
   return refreshing;
@@ -150,7 +151,7 @@ async function startSession(ev){
 }
 $('loginForm').addEventListener('submit',e=>{
   e.preventDefault();$('go').disabled=true;$('lmsg').textContent='';
-  login($('rem').checked).catch(err=>{$('lmsg').textContent=err.message;$('go').disabled=false;});
+  login().catch(err=>{$('lmsg').textContent=err.message;$('go').disabled=false;});
 });
 $('logout').addEventListener('click',()=>{
   track('salida');
