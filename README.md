@@ -71,6 +71,13 @@ Avísele la dirección de la página: entra con **Ingresar con mi correo** y el 
 ### Cambiar perfil, nombre, bloquear o eliminar
 En la tabla **Personas**: el selector de perfil cambia Consulta ↔ Profesional; los botones **Nombre**, **Bloquear/Desbloquear** y **Eliminar** hacen lo que dicen. Un cambio de perfil o un bloqueo aplica en el siguiente ingreso de la persona (máximo 1 hora). Ya no hace falta cambiar la clave de datos para retirar a alguien.
 
+### Auth0 compartido con la Control Tower MP
+El mismo Auth0 da acceso a la **Control Tower MP · Compras**. Una persona puede tener roles de las dos páginas y entra con el mismo correo.
+- La pestaña **Usuarios** solo muestra personas con un rol de fletes.
+- **Bloquear** niega el ingreso solo a fletes (marca `app_metadata.bloqueo_fletes`); no afecta la Control Tower.
+- **Eliminar** a alguien que también usa la Control Tower solo le quita los roles de fletes.
+- La Action del flujo de ingreso es una sola para las dos páginas: [`auth0/accion-post-login.js`](auth0/accion-post-login.js). Necesita los secrets `CLIENT_FLETES` y `CLIENT_MP` (Client ID de cada aplicación).
+
 ### Administradores
 Desde la página **no** se puede crear, modificar ni eliminar a un Administrador. Ese rol solo se asigna en el panel de Auth0 (**User Management → Roles → Administrador → Add Users**).
 

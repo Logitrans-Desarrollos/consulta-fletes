@@ -12,6 +12,10 @@
       bloquea y elimina personas en Auth0 con una app de servicio (M2M).
       Desde la página solo se asignan los perfiles Consulta y Profesional;
       el rol Administrador se asigna únicamente en el panel de Auth0.
+      Auth0 se comparte con la Control Tower MP: aquí solo se listan personas
+      con un rol de fletes, "Bloquear" marca app_metadata.bloqueo_fletes (la
+      Action compartida niega el ingreso solo a fletes) y "Eliminar" quita los
+      roles de fletes si la persona tiene acceso a otra página.
 
    Variables (Settings → Variables and Secrets):
      AUTH0_DOMAIN     ej. logitrans-fletes.us.auth0.com           (texto)
@@ -308,18 +312,23 @@ async function mgmtToken(env) {
   mgmtCache = { t: j.access_token, exp: Date.now() + (j.expires_in || 3600) * 1000 };
   return mgmtCache.t;
 }
+const espera = ms => new Promise(res => setTimeout(res, ms));
+// El plan gratuito de Auth0 admite 2 llamadas por segundo a la API de gestión: reintenta con espera.
 async function mgmt(env, method, path, body) {
-  const r = await fetch(`https://${env.AUTH0_DOMAIN}/api/v2${path}`, {
-    method, headers: { Authorization: 'Bearer ' + await mgmtToken(env), 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  if (r.status === 204) return null;
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    if (r.status === 429) throw new HttpError(429, 'Auth0 está limitando las solicitudes. Espere unos segundos e intente de nuevo.');
-    const e = new Error(`Auth0 ${r.status}: ${j.message || j.error || ''}`); e.auth0 = r.status; throw e;
+  for (let intento = 0; ; intento++) {
+    const r = await fetch(`https://${env.AUTH0_DOMAIN}/api/v2${path}`, {
+      method, headers: { Authorization: 'Bearer ' + await mgmtToken(env), 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (r.status === 429 && intento < 3) { await espera(700 * (intento + 1)); continue; }
+    if (r.status === 204) return null;
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      if (r.status === 429) throw new HttpError(429, 'Auth0 está limitando las solicitudes. Espere unos segundos e intente de nuevo.');
+      const e = new Error(`Auth0 ${r.status}: ${j.message || j.error || ''}`); e.auth0 = r.status; throw e;
+    }
+    return j;
   }
-  return j;
 }
 const enc = s => encodeURIComponent(s);
 async function rolesDe(env, id) { return (await mgmt(env, 'GET', `/users/${enc(id)}/roles`)).map(r => r.id); }
@@ -346,14 +355,17 @@ async function listarUsuarios(env) {
     }
   }
   const out = [], q = enc('identities.connection:"email"');
-  const campos = 'user_id,email,name,user_metadata,blocked,last_login,logins_count,created_at';
+  const campos = 'user_id,email,name,user_metadata,app_metadata,blocked,last_login,logins_count,created_at';
   for (let page = 0; page < 10; page++) {
     const us = await mgmt(env, 'GET', `/users?per_page=100&page=${page}&q=${q}&search_engine=v3&fields=${campos}&include_fields=true&sort=email:1`);
-    for (const u of us) out.push({
-      id: u.user_id, email: u.email || '', nombre: (u.user_metadata && u.user_metadata.nombre) || '',
-      perfil: perfilDe.get(u.user_id) || '', bloqueado: !!u.blocked,
-      ultimo: u.last_login || '', ingresos: u.logins_count || 0, creado: u.created_at || '',
-    });
+    for (const u of us) {
+      if (!perfilDe.has(u.user_id)) continue;   // Auth0 compartido: personas solo de otras páginas no se listan aquí
+      out.push({
+        id: u.user_id, email: u.email || '', nombre: (u.user_metadata && u.user_metadata.nombre) || '',
+        perfil: perfilDe.get(u.user_id), bloqueado: !!u.blocked || (u.app_metadata || {}).bloqueo_fletes === true,
+        ultimo: u.last_login || '', ingresos: u.logins_count || 0, creado: u.created_at || '',
+      });
+    }
     if (us.length < 100) break;
   }
   return out;
@@ -391,13 +403,27 @@ async function editarUsuario(env, id, datos, user) {
   }
   const patch = {};
   if (datos.nombre !== undefined) patch.user_metadata = { nombre: String(datos.nombre).trim().replace(/\s+/g, ' ').slice(0, 120) };
-  if (datos.bloqueado !== undefined) patch.blocked = !!datos.bloqueado;
+  // Bloqueo solo para fletes (la persona puede usar otras páginas del mismo Auth0).
+  // Al desbloquear se limpia también el bloqueo general que dejaban versiones anteriores.
+  if (datos.bloqueado !== undefined) {
+    patch.app_metadata = { bloqueo_fletes: datos.bloqueado ? true : null };
+    if (!datos.bloqueado) patch.blocked = false;
+  }
   if (Object.keys(patch).length) await mgmt(env, 'PATCH', `/users/${enc(id)}`, patch);
   return { ok: true };
 }
 
 async function eliminarUsuario(env, id, user) {
   await protegido(env, id, user);
+  const nuestros = Object.values(roles(env)), actuales = await rolesDe(env, id);
+  const otros = actuales.filter(r => !nuestros.includes(r));
+  if (otros.length) {
+    // Tiene acceso a otra página (p. ej. Control Tower MP): solo se le quita fletes.
+    const quitar = actuales.filter(r => nuestros.includes(r));
+    if (quitar.length) await mgmt(env, 'DELETE', `/users/${enc(id)}/roles`, { roles: quitar });
+    await mgmt(env, 'PATCH', `/users/${enc(id)}`, { app_metadata: { bloqueo_fletes: null } });
+    return { ok: true, soloFletes: true };
+  }
   await mgmt(env, 'DELETE', `/users/${enc(id)}`);
   return { ok: true };
 }
