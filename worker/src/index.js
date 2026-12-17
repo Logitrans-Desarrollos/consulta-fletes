@@ -7,6 +7,9 @@
    2. Lee data/fletes.enc.json desde GitHub y lo descifra con DATA_KEY.
       La clave NUNCA sale del Worker: el navegador recibe solo las tarifas,
       y solo si el token tiene el permiso read:fletes.
+   2b. Igual con las tarifas de mercado RNDC (data/mercado_actual.enc.json y
+      data/mercado_series.enc.json). Si aún no existen responde 204 y la
+      página simplemente no muestra esa sección.
    3. Guarda y entrega los eventos de uso (indicadores) en Cloudflare D1.
    4. Gestión de usuarios (solo permiso admin:usuarios): crea, cambia perfil,
       bloquea y elimina personas en Auth0 con una app de servicio (M2M).
@@ -35,14 +38,13 @@
    ===================================================================== */
 
 const PERM = { fletes: 'read:fletes', bi: 'read:indicadores', admin: 'admin:usuarios' };
-const EVENTOS = new Set(['ingreso', 'reingreso', 'consulta', 'sin_resultado', 'salida']);
+const EVENTOS = new Set(['ingreso', 'reingreso', 'consulta', 'sin_resultado', 'salida', 'mercado']);
 // Campos que el navegador puede mandar en un evento (todo lo demás se descarta)
-const CAMPOS = { dev: 20, mod: 20, o: 160, d: 160, m: 80, op: 80, ve: 80, opr: 120, s: 40, q: 120, r: 60, fmin: 0, fmax: 0 };
-const DATA_TTL_MS = 120_000;   // cuánto tiempo se reutilizan las tarifas descifradas en memoria
+const CAMPOS = { dev: 20, mod: 20, o: 160, d: 160, m: 80, op: 80, ve: 80, opr: 120, s: 40, q: 120, r: 60, fmin: 0, fmax: 0, gp: 40, cf: 10 };
+const DATA_TTL_MS = 120_000;   // cuánto tiempo se reutilizan los archivos descifrados en memoria
 const JWKS_TTL_MS = 3_600_000;
 
 let jwksCache = null;          // { at, keys: Map(kid → CryptoKey) }
-let dataCache = null;          // { at, etag, gz, act, n, h }
 let dataKeyCache = null;       // { raw, key }
 
 export default {
@@ -77,7 +79,11 @@ export default {
         case 'GET /api/yo':
           return json({ nombre: user.name, email: user.email, perfil: user.perfil, permisos: [...user.perms] }, 200, allowed);
         case 'GET /api/fletes':
-          return await fletes(env, allowed);
+          return await entregar(env, 'fletes', allowed);
+        case 'GET /api/mercado':                 // tarifas de mercado RNDC (204 si aún no se publican)
+          return await entregar(env, 'mercado', allowed);
+        case 'GET /api/mercado/series':          // series mensuales para la gráfica (204 si aún no se publican)
+          return await entregar(env, 'mercadoSeries', allowed);
         case 'POST /api/eventos':
           return await guardarEvento(req, env, user, allowed);
         case 'GET /api/eventos':
@@ -199,11 +205,19 @@ async function dataKey(env) {
   return key;
 }
 
-async function fetchEncrypted(env) {
-  const repo = env.DATA_REPO, branch = env.DATA_BRANCH || 'main', path = env.DATA_PATH || 'data/fletes.enc.json';
+// Archivos cifrados que entrega el Worker (todos con la misma DATA_KEY y el mismo formato)
+const ARCHIVOS = {
+  fletes: env => env.DATA_PATH || 'data/fletes.enc.json',
+  mercado: env => env.MERCADO_PATH || 'data/mercado_actual.enc.json',
+  mercadoSeries: env => env.MERCADO_SERIES_PATH || 'data/mercado_series.enc.json',
+};
+const cacheArchivos = new Map();   // nombre → { at, k, etag, gz, act, n } o { at, k, falta: true }
+
+async function fetchEncrypted(env, path, previo) {
+  const repo = env.DATA_REPO, branch = env.DATA_BRANCH || 'main';
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo || '')) throw new Error('DATA_REPO inválido');
   const headers = { 'User-Agent': 'consulta-fletes-worker' };
-  if (dataCache && dataCache.etag) headers['If-None-Match'] = dataCache.etag;
+  if (previo && previo.etag) headers['If-None-Match'] = previo.etag;
   let url;
   if (env.GITHUB_TOKEN) {        // repo privado: API de contenidos con token de solo lectura
     url = `https://api.github.com/repos/${repo}/contents/${path}?ref=${encodeURIComponent(branch)}`;
@@ -213,30 +227,39 @@ async function fetchEncrypted(env) {
     url = `https://raw.githubusercontent.com/${repo}/${branch}/${path}`;
   }
   const r = await fetch(url, { headers, cf: { cacheTtl: 60 } });
-  if (r.status === 304) return null;
+  if (r.status === 304) return { sinCambios: true };
+  if (r.status === 404) return { falta: true };
   if (!r.ok) throw new Error(`GitHub ${r.status} al leer ${path}`);
   return { etag: r.headers.get('ETag'), body: await r.json() };
 }
 
-async function tarifas(env) {
-  if (dataCache && dataCache.k !== env.DATA_KEY) dataCache = null;   // cambió la clave
-  if (dataCache && Date.now() - dataCache.at < DATA_TTL_MS) return dataCache;
-  const f = await fetchEncrypted(env);
-  if (!f) { dataCache.at = Date.now(); return dataCache; }
+// Descifra (y guarda en memoria ~2 min) uno de ARCHIVOS. Devuelve { falta: true } si aún no existe.
+async function archivo(env, nombre) {
+  let c = cacheArchivos.get(nombre);
+  if (c && c.k !== env.DATA_KEY) c = null;                         // cambió la clave
+  if (c && Date.now() - c.at < DATA_TTL_MS) return c;
+  const f = await fetchEncrypted(env, ARCHIVOS[nombre](env), c);
+  if (f.sinCambios && c) { c.at = Date.now(); return c; }
+  if (f.falta) { c = { at: Date.now(), k: env.DATA_KEY, falta: true }; cacheArchivos.set(nombre, c); return c; }
   const enc = f.body;
-  if (!enc || !enc.iv || !enc.ct) throw new Error('Archivo de tarifas con formato inesperado');
+  if (!enc || !enc.iv || !enc.ct) throw new Error(`Archivo ${nombre} con formato inesperado`);
   let gz;
   try {
     gz = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(enc.iv) }, await dataKey(env), b64(enc.ct));
   } catch {
-    throw new Error('DATA_KEY no abre el archivo de tarifas (¿Databricks cifró con otra clave?)');
+    throw new Error(`DATA_KEY no abre el archivo ${nombre} (¿Databricks cifró con otra clave?)`);
   }
-  dataCache = { at: Date.now(), k: env.DATA_KEY, etag: f.etag, gz, act: String(enc.act || ''), n: String(enc.n || '') };
-  return dataCache;
+  c = { at: Date.now(), k: env.DATA_KEY, etag: f.etag, gz, act: String(enc.act || ''), n: String(enc.n || '') };
+  cacheArchivos.set(nombre, c);
+  return c;
 }
 
-async function fletes(env, allowed) {
-  const d = await tarifas(env);
+async function entregar(env, nombre, allowed) {
+  const d = await archivo(env, nombre);
+  if (d.falta) {
+    if (nombre === 'fletes') throw new Error('No se encontró el archivo de tarifas en GitHub');
+    return new Response(null, { status: 204, headers: baseHeaders(allowed) });   // aún no publicado: la página no lo muestra
+  }
   return new Response(d.gz.slice(0), {
     status: 200,
     headers: { ...baseHeaders(allowed), 'Content-Type': 'application/octet-stream', 'X-Actualizado': d.act, 'X-Tarifas': d.n },

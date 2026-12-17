@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://*.auth0.com https://*.workers.dev; object-src 'none'; base-uri 'none'; form-action 'self'">
-<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https://tile.openstreetmap.org https://server.arcgisonline.com; connect-src 'self' https://*.auth0.com https://*.workers.dev https://router.project-osrm.org https://nominatim.openstreetmap.org; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta name="referrer" content="strict-origin">
 <meta name="robots" content="noindex, nofollow">
 <title>Consulta de Fletes Logitrans</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -242,6 +242,84 @@ dialog .btns{display:flex;flex-direction:row-reverse;gap:8px;justify-content:fle
   .kpis.k5{grid-template-columns:repeat(2,minmax(0,1fr))}
   .usr-grid{grid-template-columns:minmax(0,1fr)}
 }
+/* ---------- Ruta estimada (mapa) ---------- */
+.route-panel{margin-top:16px}
+.rp-h{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;margin-bottom:12px}
+.rp-h h3{margin:0}
+.rp-h select{max-width:100%;padding:6px 10px;border:1.5px solid var(--line);border-radius:6px;background:var(--surface);color:var(--fg);font:inherit;font-size:13px}
+.rp-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:16px;align-items:start}
+#rpMap{position:relative;z-index:0;isolation:isolate;height:380px;border-radius:8px;border:1px solid var(--line);overflow:hidden;background:var(--lav-25)}
+.rp-side{display:grid;gap:14px}
+.rp-veh{display:flex;gap:12px;align-items:center}
+.rp-veh svg{width:150px;height:auto;flex:none}
+.rp-veh b{display:block;font-size:16px}
+.rp-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.rp-kpis div{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--surface)}
+.rp-kpis span{display:block;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.rp-kpis b{font-size:17px;font-variant-numeric:tabular-nums}
+.rp-kpis .hl{border-color:color-mix(in srgb,var(--green) 55%,transparent);background:color-mix(in srgb,var(--green) 12%,transparent)}
+.rp-bars{display:grid;gap:7px;font-size:12px}
+.rp-bars .rb{display:grid;grid-template-columns:96px minmax(0,1fr) auto;gap:8px;align-items:center}
+.rp-bars .rb i{display:block;height:10px;border-radius:5px;background:var(--lav)}
+.rp-bars .rb.sel i{background:var(--green)}
+.rp-bars .rb.off{opacity:.45}
+.rp-bars .rb b{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.rp-msg{font-size:13px;color:var(--muted)}
+.map-wrap{position:relative}
+.map-base{position:absolute;top:10px;right:10px;z-index:2;display:inline-flex;border-radius:6px;overflow:hidden;box-shadow:0 1px 5px rgba(0,0,0,.35)}
+.map-base button{border:0;background:#fff;color:#111F51;font:600 12px/1 var(--f-body,system-ui);padding:8px 11px;cursor:pointer;min-height:34px}
+.map-base button+button{border-left:1px solid #D5D8E2}
+.map-base button[aria-pressed="true"]{background:#111F51;color:#fff}
+.map-full{position:absolute;bottom:34px;right:10px;z-index:2;border:0;border-radius:6px;background:#fff;color:#111F51;width:36px;height:36px;font-size:18px;line-height:1;cursor:pointer;box-shadow:0 1px 5px rgba(0,0,0,.35)}
+.map-touch{position:absolute;inset:0;z-index:3;display:none;align-items:center;justify-content:center;border:0;background:rgba(17,31,81,.28);color:#fff;font:600 14px var(--f-body,system-ui);cursor:pointer;border-radius:8px}
+.map-touch span{background:rgba(17,31,81,.85);padding:9px 14px;border-radius:999px}
+.map-wrap.locked .map-touch{display:flex}
+.map-wrap.full{position:fixed;inset:0;z-index:60;background:var(--bg,#fff)}
+.map-wrap.full #rpMap{height:100%!important;border-radius:0;border:0}
+body.map-open{overflow:hidden}
+.leaflet-container{font:12px/1.4 var(--f-body,system-ui)}
+/* ---------- Mercado RNDC ---------- */
+.mk{margin-top:10px;border:1px dashed var(--line);border-radius:8px;padding:10px 12px;background:color-mix(in srgb,var(--lav-25) 45%,transparent)}
+.mk-h{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap}
+.mk-h span{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.mk-v{font-size:20px;font-weight:700;margin-top:2px}
+.mk-v small{font-size:12px;font-weight:600;color:var(--muted)}
+.mk-row{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;color:var(--fg-2);margin-top:4px}
+.mk .up{color:var(--warn)} .mk .down{color:var(--green)}
+.badge{display:inline-block;font-size:11px;font-style:normal;padding:1px 8px;border-radius:999px;font-weight:600;background:#FFF1C7;color:#6B4E00}
+.flota{display:flex;height:10px;border-radius:5px;overflow:hidden;margin-top:8px;background:var(--lav-25)}
+.flota i{display:block;height:100%}
+.flota .p{background:var(--navy)} .flota .t{background:var(--green)}
+.flota-l{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:3px}
+.mk .lnk{margin-top:8px;border:0;background:none;color:var(--fg);font:inherit;font-size:13px;font-weight:600;cursor:pointer;padding:0;text-decoration:underline;text-underline-offset:3px}
+.mer-f{grid-template-columns:repeat(4,minmax(0,1fr)) auto;align-items:center}
+.mer-f .chk{white-space:nowrap;font-size:13px}
+.mer-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+.mer-card{padding:12px 14px}
+.mer-card .mk{margin-top:8px;border:0;padding:0;background:none}
+.mer-od{font-size:14px}
+#chDlg{width:min(880px,94vw);max-width:none;padding:0}
+.ch{display:grid;gap:12px;padding:20px}
+.ch-h{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
+.ch-svg svg{width:100%;height:auto;font-size:11px;fill:var(--muted)}
+.ch-leg{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12px}
+.ch-leg i{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+.ch-leg i.hollow{background:var(--surface);border:2px solid var(--green);box-sizing:border-box}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .flota .p{background:var(--lav)}}
+@media (max-width:900px){.rp-grid{grid-template-columns:minmax(0,1fr)}#rpMap{height:320px}.mer-f{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:560px){
+  .route-panel{padding:12px}
+  .rp-h{flex-direction:column;align-items:stretch}
+  .rp-h select{width:100%;font-size:14px;padding:9px 10px}
+  #rpMap{height:min(62vh,420px)}
+  .rp-veh svg{width:118px}
+  .rp-kpis{gap:8px}
+  .rp-kpis div{padding:7px 9px}
+  .rp-kpis b{font-size:15px}
+  .rp-bars .rb{grid-template-columns:82px minmax(0,1fr) auto;gap:6px}
+  .map-base button{padding:8px 9px}
+  .mer-f{grid-template-columns:minmax(0,1fr)}
+}
 </style>
 </head>
 <body>
@@ -272,7 +350,6 @@ dialog .btns{display:flex;flex-direction:row-reverse;gap:8px;justify-content:fle
     </div>
   </div>
 </section>
-</section>
 
 <!-- ============ APP ============ -->
 <section id="app" hidden>
@@ -282,6 +359,7 @@ dialog .btns{display:flex;flex-direction:row-reverse;gap:8px;justify-content:fle
     <nav class="tabs" role="tablist">
       <button role="tab" id="t-log" aria-selected="true" data-v="log">Fletes Logitrans</button>
       <button role="tab" id="t-gen" aria-selected="false" data-v="gen">Fletes Otros OPL</button>
+      <button role="tab" id="t-mer" aria-selected="false" data-v="mer" hidden>Mercado RNDC</button>
       <button role="tab" id="t-tab" aria-selected="false" data-v="tab">Tarifas</button>
       <button role="tab" id="t-bi" aria-selected="false" data-v="bi">Indicadores</button>
       <button role="tab" id="t-usr" aria-selected="false" data-v="usr">Usuarios</button>
@@ -310,6 +388,38 @@ dialog .btns{display:flex;flex-direction:row-reverse;gap:8px;justify-content:fle
           </div>
         </div>
       </div>
+      <div class="panel route-panel" id="rp" hidden>
+        <div class="rp-h"><h3>Ruta estimada <span class="note" style="font-weight:400;text-transform:none;letter-spacing:0">· simulación OSRM</span></h3><select id="rpSel" aria-label="Ruta a simular"></select></div>
+        <div class="rp-grid">
+          <div class="map-wrap" id="rpWrap">
+            <div id="rpMap" role="img" aria-label="Mapa de la ruta estimada"></div>
+            <div class="map-base" role="group" aria-label="Tipo de mapa"><button type="button" data-b="calles" aria-pressed="true">Calles</button><button type="button" data-b="satelite" aria-pressed="false">Satélite</button></div>
+            <button class="map-full" type="button" id="rpFull" aria-label="Ver mapa en pantalla completa" title="Pantalla completa">⤢</button>
+            <button class="map-touch" type="button" id="rpTouch"><span>Toque para mover el mapa</span></button>
+          </div>
+          <div class="rp-side">
+            <div class="rp-veh" id="rpVeh"></div>
+            <div class="rp-kpis" id="rpKpis"></div>
+            <div><div class="note" style="margin-bottom:6px">Horas estimadas cargado, por tipología</div><div class="rp-bars" id="rpBars"></div></div>
+            <p class="rp-msg" id="rpMsg"></p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Mercado RNDC -->
+    <div id="v-mer" hidden>
+      <div class="sec-h"><h2>Tarifas de mercado RNDC</h2><p id="merNote"></p></div>
+      <div class="filters mer-f">
+        <input id="m-o" list="m-ol" placeholder="Origen (municipio)" aria-label="Origen" autocomplete="off"><datalist id="m-ol"></datalist>
+        <input id="m-d" list="m-dl" placeholder="Destino (municipio)" aria-label="Destino" autocomplete="off"><datalist id="m-dl"></datalist>
+        <select id="m-g" aria-label="Grupo de producto"></select>
+        <select id="m-c" aria-label="Configuración"><option value="">Configuración: todas</option><option value="3">Doble troque (3)</option><option value="3S3">Tractomula (3S3)</option></select>
+        <label class="chk"><input type="checkbox" id="m-conf"> Solo tarifas confiables</label>
+      </div>
+      <div class="mer-list" id="merList"></div>
+      <p class="note" id="merInfo"></p>
+      <p class="note">Fuente: RNDC – Ministerio de Transporte (detalle de remesas), valor pagado a transportadores terceros. Flota propia = viajes reportados con valor pagado 0. Tarifa confiable: al menos 30 t y 3 viajes de tercero en el mes. Actualizado: <span id="merGen"></span>.</p>
     </div>
 
     <!-- Tarifas -->
@@ -406,6 +516,7 @@ dialog .btns{display:flex;flex-direction:row-reverse;gap:8px;justify-content:fle
 </section>
 
 <dialog id="dlg"><form method="dialog" id="dlgForm"></form></dialog>
+<dialog id="chDlg" aria-labelledby="chT"><div class="ch"><div class="ch-h"><div><h3 id="chT"></h3><p class="note" id="chSub" style="margin:2px 0 0"></p></div><button type="button" id="chX" class="btn ghost sm" aria-label="Cerrar">✕</button></div><div id="chSvg" class="ch-svg"></div><div class="legend ch-leg" id="chLeg"></div><p class="note" style="margin:0">Fuente: RNDC – Ministerio de Transporte, valor pagado a transportadores terceros (COP por tonelada). Los meses sin dato no se dibujan.</p></div></dialog>
 
 <script src="app.js"></script>
 </body>

@@ -6,5 +6,15 @@
   },
   "api": "https://consulta-fletes-api.jrobledo91.workers.dev",
   "proveedor_propio": "1000000001",
-  "nombre_propio": "Logitrans"
+  "nombre_propio": "Logitrans",
+  "osrm_url": "https://router.project-osrm.org",
+  "nominatim_url": "https://nominatim.openstreetmap.org",
+  "horas_conduccion_dia": 10,
+  "factores_transito": {
+    "TRACTOMULA": 1.9,
+    "DOBLETROQUE": 1.6,
+    "SENCILLO": 1.45,
+    "TURBO": 1.35,
+    "OTRO": 1.6
+  }
 }

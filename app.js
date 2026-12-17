@@ -24,8 +24,8 @@ const PERFILES={
   Consulta:'Fletes Logitrans y general (solo el asistente).'};
 // Qué pestañas ve cada perfil. El Worker aplica los permisos de verdad (los datos e indicadores
 // solo salen con el permiso correspondiente en el token); esto solo ordena la interfaz.
-const CAN={Administrador:['log','gen','tab','bi','usr'],Profesional:['log','gen','tab','bi'],Consulta:['log','gen']};
-const VIEWS=['log','gen','tab','bi','usr'];
+const CAN={Administrador:['log','gen','mer','tab','bi','usr'],Profesional:['log','gen','mer','tab','bi'],Consulta:['log','gen','mer']};
+const VIEWS=['log','gen','mer','tab','bi','usr'];
 const DEV=/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)?'Móvil':'Escritorio';
 
 let CFG={auth0:{},api:'',proveedor_propio:'1000000001',nombre_propio:'Logitrans'}, USER=null, NAME='', PROF='Consulta', D=null, ROWS=[];
@@ -159,14 +159,16 @@ $('logout').addEventListener('click',()=>{
 });
 
 /* ------------------------- Datos de tarifas ------------------------- */
-let ALL=[], MOD='log';
+let ALL=[], MOD='log', RES=[];   // RES: tarifas mostradas en el último resultado
 // Ruta SICETAC: columna SICETAC = SI y valor SICETAC (VALOR_TON) mayor que cero
 const sicOk=r=>/^S/i.test(r.sic||'');
 const sicVal=r=>r.st>0?fmt.format(r.st):'<span style="font-size:13px;font-weight:600">Sin valor registrado</span>';
 const difSic=r=>{if(!(r.fl>0&&r.st>0))return '';const p=(r.fl/r.st-1)*100;return `<small>El flete está ${Math.abs(p)<0.05?'igual al':nf.format(Math.abs(Math.round(p*10)/10))+' % '+(p>0?'por encima del':'por debajo del')} SICETAC</small>`;};
 const OPS={'Producto terminado':'Venta','Producto terminado · PF':'Venta · PF','Producto terminado · OL':'Venta · OL','Materia prima':'Compra materia prima'};
 const ton=(a,b)=>a==null&&b==null?'—':b==null||b>=1000?`${nf.format(a??0)} toneladas o más`:`${nf.format(a??0)} – ${nf.format(b)} toneladas`;
+let DN={}, NC={};      // código DANE → nombre · nombre de sede/cliente → código DANE (para filas sin código)
 function build(){
+  DN={};NC={};
   const dc=D.dict,en=D.enc,nu=D.num,hoy=today(),propio=String(CFG.proveedor_propio||''),hasPv=!!(dc.pv&&dc.pv.some(Boolean)); ALL=[];
   for(let i=0;i<D.n;i++){
     const r={}; for(const k in en) r[k]=dc[k][en[k][i]]; for(const k in nu) r[k]=nu[k][i];
@@ -177,6 +179,10 @@ function build(){
     r.ton=ton(r.rmin,r.rmax);
     r.stv=sicOk(r)&&r.st>0?r.st:null;
     r.op=OPS[r.op]||r.op;               // sin código de proveedor = se asume propio
+    if(r.oc&&r.o) DN[r.oc]=DN[r.oc]||r.o;
+    if(r.dc&&r.d) DN[r.dc]=DN[r.dc]||r.d;
+    if(r.oc&&r.co) NC[norm(r.co)]=NC[norm(r.co)]||r.oc;
+    if(r.dc){if(r.cd)NC[norm(r.cd)]=NC[norm(r.cd)]||r.dc;if(r.cl)NC[norm(r.cl)]=NC[norm(r.cl)]||r.dc;}
     ALL.push(r);
   }
 }
@@ -257,7 +263,8 @@ function answer(){
   track('consulta',{mod:MOD==='log'?'Logitrans':'Otros OPL',o:lbl(Q.O),d:lbl(Q.Dd),m:Q.m,op:lbl(Q.op||'*'),ve:lbl(Q.ve||'*'),opr:MOD==='gen'?lbl(Q.tr||'*'):'',r:rows.length,fmin:min&&min.fl,fmax:max&&max.fl});
   const nops=new Set(rows.map(r=>r.tr)).size, deops=MOD==='gen'?` de <b>${nops} operador${nops===1?'':'es'}</b>`:'';
   const head=rows.length===1?`Encontré <b>1 tarifa</b>${deops}:`:`Encontré <b>${rows.length} tarifas</b>${deops}. Flete entre <b class="num">${fmt.format(min.fl)}</b> y <b class="num">${fmt.format(max.fl)}</b>:`;
-  const cards=rows.slice(0,30).map(r=>`
+  RES=rows.slice(0,30);
+  const cards=RES.map((r,i)=>`
     <div class="rcard">
       <div class="rtop"><div><div class="veh">${esc(r.ve)}${r.sc?` <small class="note" style="font-weight:600">${esc(r.sc)}</small>`:''}</div><span class="pill">${esc(r.op)}</span>${r.lic==='SI'?' <span class="pill">Licitada</span>':''}</div>
         <div style="text-align:right"><div class="price num">${fmt.format(r.fl)}<small>${esc(D.unidad||'')}</small></div><div class="note"${MOD==='gen'?' style="font-weight:700;color:var(--fg)"':''}>${esc(r.tr||'')}</div></div></div>
@@ -274,6 +281,7 @@ function answer(){
         <div><span>Vigencia</span><b class="num">${esc(r.vd)} → ${esc(r.vh)}</b></div>
         ${r.ob?`<div style="grid-column:1/-1"><span>Observaciones</span>${esc(r.ob)}</div>`:''}
       </div>
+      <div class="mk" data-ri="${i}" hidden></div>
     </div>`).join('');
   const more=rows.length>30?`<p class="note">Mostrando 30 de ${rows.length}.${CAN[PROF].includes('tab')?' Vea el detalle completo en la pestaña Tarifas.':''}</p>`:'';
   const d=say(`${head}<div class="res" style="margin-top:10px">${cards}</div>${more}`); d.style.maxWidth='100%';
@@ -285,8 +293,10 @@ function answer(){
   $('toTab').hidden=!CAN[PROF].includes('tab');
   $('toTab').onclick=()=>{show('tab');sel('f-o',min.o);sel('f-d',min.d);sel('f-m',Q.m);sel('f-op',!Q.op||Q.op==='*'?'':Q.op);sel('f-ve',Q.ve==='*'?'':Q.ve);sel('f-tr',MOD==='log'?min.tr:'');renderTab();};
   $('cin').placeholder='Escriba “nueva” para otra consulta';
+  fillMercado();
+  routePanel(rows);
 }
-function restart(){Q={};step=0;$('clog').innerHTML='';say(`Hola, <b>${esc((NAME||USER).split(' ')[0])}</b>. Le ayudo a encontrar el valor del flete. Elija las opciones o escriba para filtrarlas.`);ask();}
+function restart(){if($('rpWrap').classList.contains('full'))$('rpFull').click();$('rp').hidden=true;RES=[];Q={};step=0;$('clog').innerHTML='';say(`Hola, <b>${esc((NAME||USER).split(' ')[0])}</b>. Le ayudo a encontrar el valor del flete. Elija las opciones o escriba para filtrarlas.`);ask();}
 $('restart').onclick=restart;
 $('swap').onclick=()=>{
   if(!Q.O||!Q.Dd){say('Primero elija origen y destino para poder invertir la ruta.');return;}
@@ -424,14 +434,319 @@ function modal(title,html,okText,onlyOk){
   });
 }
 
+/* ------------------------- Ruta estimada (OSRM) -------------------------
+   1. Ubica origen y destino por código DANE (municipio + departamento) con Nominatim (OpenStreetMap)
+      o con data/coordenadas.json si existe ({"05001000":[lat,lon], "NOMBRE SEDE":[lat,lon]}).
+   2. Pide a OSRM la ruta en carretera (perfil de automóvil).
+   3. Estima el tiempo del vehículo cargado: horas OSRM × factor de la tipología (config.json → factores_transito).
+   A estos servicios solo se envían nombres de municipios y coordenadas; las tarifas no salen del navegador.
+   ---------------------------------------------------------------------------------- */
+const DEPTOS={'05':'Antioquia','08':'Atlántico','11':'Bogotá','13':'Bolívar','15':'Boyacá','17':'Caldas','18':'Caquetá','19':'Cauca','20':'Cesar','23':'Córdoba','25':'Cundinamarca','27':'Chocó','41':'Huila','44':'La Guajira','47':'Magdalena','50':'Meta','52':'Nariño','54':'Norte de Santander','63':'Quindío','66':'Risaralda','68':'Santander','70':'Sucre','73':'Tolima','76':'Valle del Cauca','81':'Arauca','85':'Casanare','86':'Putumayo','88':'San Andrés','91':'Amazonas','94':'Guainía','95':'Guaviare','97':'Vaupés','99':'Vichada'};
+const TIPOS=['TRACTOMULA','DOBLETROQUE','SENCILLO','TURBO'];
+const FACT_DEF={TRACTOMULA:1.9,DOBLETROQUE:1.6,SENCILLO:1.45,TURBO:1.35,OTRO:1.6};
+const factores=()=>Object.assign({},FACT_DEF,CFG.factores_transito||{});
+const baseVe=v=>String(v||'').split(' · ')[0].trim().toUpperCase();
+const factorDe=v=>{const f=factores();return f[baseVe(v)]||f.OTRO;};
+const hfmt=h=>{if(!(h>=0))return '—';const H=Math.floor(h),M=Math.round((h-H)*60);return M===60?`${H+1} h`:`${H} h${M?' '+String(M).padStart(2,'0')+' min':''}`;};
+const cleanName=s=>String(s||'').replace(/\(.*?\)/g,'').split(' - ')[0].split(' · ')[0].trim();
+const jget=k=>{try{return JSON.parse(store.get(localStorage,k)||'null');}catch(e){return null;}};
+const jset=(k,v)=>store.set(localStorage,k,JSON.stringify(v));
+const GEOK='fl_geo_v1'; let COORDS=undefined, geoLast=0, LMAP=null, LLAY=null, RP={rows:[],pairs:[]};
+const ROUTES=new Map();
+async function loadCoords(){
+  if(COORDS!==undefined) return;
+  try{const r=await fetch('data/coordenadas.json',{cache:'no-store'});COORDS=r.ok?await r.json():null;}catch(e){COORDS=null;}
+}
+async function geoWait(){const w=geoLast+1100-Date.now();if(w>0)await new Promise(r=>setTimeout(r,w));geoLast=Date.now();}   // Nominatim: máx. 1 consulta/s
+async function geocode(code,name){
+  await loadCoords();
+  const cc=COORDS&&(COORDS[code]||COORDS[String(name||'').toUpperCase().trim()]);
+  if(cc) return {lat:+cc[0],lon:+cc[1],q:'coordenadas.json'};
+  const key=code||'n:'+norm(name), cache=jget(GEOK)||{};
+  if(cache[key]) return cache[key];
+  const dep=code?DEPTOS[code.slice(0,2)]||'':'', mun=code&&code.slice(5)!=='000'?cleanName(DN[code.slice(0,5)+'000']):'', nm=cleanName(name||DN[code]);
+  const tries=[...new Set([[nm,mun,dep],[mun,dep],[nm,dep],[nm]].filter(t=>t[0]).map(t=>t.filter(Boolean).join(', ')+', Colombia'))];
+  for(let i=0;i<tries.length;i++){
+    await geoWait();
+    const r=await fetch(`${CFG.nominatim_url||'https://nominatim.openstreetmap.org'}/search?format=json&limit=1&countrycodes=co&accept-language=es&q=${encodeURIComponent(tries[i])}`);
+    if(!r.ok) continue;
+    const j=await r.json();
+    if(j&&j[0]){const p={lat:+j[0].lat,lon:+j[0].lon,q:tries[i],aprox:i>0};cache[key]=p;jset(GEOK,cache);return p;}
+  }
+  return null;
+}
+async function osrmRoute(a,b){
+  const k=[a.lat,a.lon,b.lat,b.lon].map(x=>x.toFixed(4)).join(',');
+  if(ROUTES.has(k)) return ROUTES.get(k);
+  const r=await fetch(`${CFG.osrm_url||'https://router.project-osrm.org'}/route/v1/driving/${a.lon},${a.lat};${b.lon},${b.lat}?overview=full&geometries=geojson`);
+  if(!r.ok) throw new Error('El servicio de rutas no respondió ('+r.status+').');
+  const j=await r.json();
+  if(j.code!=='Ok'||!j.routes||!j.routes.length) throw new Error('No se encontró una ruta en carretera entre estos puntos.');
+  ROUTES.set(k,j.routes[0]); return j.routes[0];
+}
+// Leaflet 1.9.4 alojado en el repo (vendor/leaflet): la página no carga código de terceros
+function loadLeaflet(){
+  if(window.L) return Promise.resolve();
+  return new Promise((ok,ko)=>{
+    const c=document.createElement('link');c.rel='stylesheet';c.href='vendor/leaflet/leaflet.min.css';document.head.appendChild(c);
+    const s=document.createElement('script');s.src='vendor/leaflet/leaflet.min.js';s.onload=ok;s.onerror=()=>ko(new Error('No se pudo cargar el mapa.'));document.head.appendChild(s);
+  });
+}
+/* Mapa base: Calles (OpenStreetMap) o Satélite (Esri World Imagery + carreteras y nombres) */
+let BASES=null, BASE='calles';
+const TOUCH=matchMedia('(pointer:coarse)').matches;
+function initMap(){
+  LMAP=L.map('rpMap',{scrollWheelZoom:false,zoomControl:true,tap:true,maxBounds:[[-6,-85],[16.5,-64]],maxBoundsViscosity:.7,minZoom:5}).setView([6.2,-75.5],6);
+  const esri='https://server.arcgisonline.com/ArcGIS/rest/services/', ref={referrerPolicy:'strict-origin'};
+  BASES={
+    calles:L.tileLayer(CFG.tiles_url||'https://tile.openstreetmap.org/{z}/{x}/{y}.png',Object.assign({maxZoom:19,attribution:'© OpenStreetMap · rutas OSRM'},ref)),
+    satelite:L.layerGroup([
+      L.tileLayer(esri+'World_Imagery/MapServer/tile/{z}/{y}/{x}',Object.assign({maxZoom:19,attribution:'Imágenes © Esri, Maxar, Earthstar Geographics · rutas OSRM'},ref)),
+      L.tileLayer(esri+'Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}',Object.assign({maxZoom:19,opacity:.85},ref)),
+      L.tileLayer(esri+'Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',Object.assign({maxZoom:19},ref))])
+  };
+  BASE=store.get(localStorage,'fl_mapbase')==='satelite'?'satelite':'calles';
+  BASES[BASE].addTo(LMAP); markBase();
+  LMAP.on('click',()=>{if(TOUCH&&$('rpWrap').classList.contains('locked'))lockMap(false);});
+}
+function markBase(){document.querySelectorAll('.map-base button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.b===BASE));}
+document.querySelector('.map-base').addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b||!LMAP||b.dataset.b===BASE)return;
+  LMAP.removeLayer(BASES[BASE]);BASE=b.dataset.b;BASES[BASE].addTo(LMAP);markBase();
+  store.set(localStorage,'fl_mapbase',BASE);
+});
+// En celular el mapa no captura el desplazamiento de la página hasta que se toca
+function lockMap(on){
+  if(!LMAP) return;
+  const lock=on&&TOUCH&&!$('rpWrap').classList.contains('full');
+  $('rpWrap').classList.toggle('locked',lock);
+  lock?LMAP.dragging.disable():LMAP.dragging.enable();
+}
+$('rpTouch').onclick=()=>lockMap(false);
+$('rpFull').onclick=()=>{
+  const w=$('rpWrap'),on=!w.classList.contains('full');
+  w.classList.toggle('full',on);document.body.classList.toggle('map-open',on);
+  $('rpFull').textContent=on?'✕':'⤢';$('rpFull').setAttribute('aria-label',on?'Cerrar pantalla completa':'Ver mapa en pantalla completa');
+  lockMap(!on);
+  setTimeout(()=>{if(!LMAP)return;LMAP.invalidateSize();if(LLAY)LMAP.fitBounds(L.featureGroup(LLAY.getLayers()).getBounds(),{padding:[30,30]});},60);
+};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('rpWrap').classList.contains('full'))$('rpFull').click();});
+function vehSVG(t){
+  const ax=(x)=>`<circle cx="${x}" cy="44" r="6" fill="var(--fg)"/><circle cx="${x}" cy="44" r="2.4" fill="var(--surface)"/>`;
+  const cab=(x,w=22)=>`<path d="M${x} 40 V20 q0-6 6-6 h${w-10} l${10-2} 12 v14 z" fill="var(--navy)"/><rect x="${x+5}" y="17" width="${w-12}" height="8" rx="1.5" fill="var(--lav)"/>`;
+  const box=(x,w,h=26)=>`<rect x="${x}" y="${40-h}" width="${w}" height="${h}" rx="2" fill="var(--green)"/>`;
+  const V={
+    TRACTOMULA:{w:170,b:box(4,112,28)+`<rect x="4" y="38" width="150" height="4" fill="var(--gray)"/>`+cab(132,30)+ax(22)+ax(37)+ax(52)+ax(134)+ax(147)+ax(160)},
+    DOBLETROQUE:{w:120,b:box(4,74,26)+`<rect x="4" y="38" width="100" height="4" fill="var(--gray)"/>`+cab(82,28)+ax(26)+ax(41)+ax(98)},
+    SENCILLO:{w:110,b:box(4,64,24)+`<rect x="4" y="38" width="90" height="4" fill="var(--gray)"/>`+cab(72,28)+ax(24)+ax(88)},
+    TURBO:{w:90,b:box(4,46,20)+`<rect x="4" y="38" width="72" height="4" fill="var(--gray)"/>`+cab(54,26)+ax(20)+ax(68)}
+  }[t]||{w:110,b:box(4,64,24)+cab(72,28)+ax(24)+ax(88)};
+  return `<svg viewBox="0 0 ${V.w+4} 52" role="img" aria-label="${esc(t)}">${V.b}</svg>`;
+}
+// Código DANE de la fila o, si no lo trae, el que esa misma sede/cliente tiene en otras filas
+const ocOf=r=>r.oc||NC[norm(r.co)]||'';
+const dcOf=r=>r.dc||NC[norm(r.cl)]||NC[norm(r.cd)]||'';
+const pairKey=r=>(ocOf(r)||'n:'+r.co)+'>'+(dcOf(r)||'n:'+(r.cl||r.cd||r.d));
+function routePanel(rows){
+  const m=new Map();
+  rows.forEach(r=>{const k=pairKey(r);if(!m.has(k))m.set(k,{k,oc:ocOf(r),o:r.o,co:r.co,dc:dcOf(r),d:r.d,dd:r.cl||r.cd||r.d});});
+  RP={rows,pairs:[...m.values()].slice(0,20)};
+  if(!RP.pairs.length){$('rp').hidden=true;return;}
+  $('rpSel').innerHTML=RP.pairs.map((p,i)=>`<option value="${i}">${esc(p.o)} → ${esc(p.d)}${p.dd&&p.dd!==p.d?' · '+esc(p.dd):''}</option>`).join('');
+  $('rpSel').hidden=RP.pairs.length<2;
+  $('rp').hidden=false;
+  drawRoute(0);
+}
+$('rpSel').addEventListener('change',e=>drawRoute(+e.target.value));
+let drawSeq=0;
+async function drawRoute(i){
+  const seq=++drawSeq, p=RP.pairs[i], rows=RP.rows.filter(r=>pairKey(r)===p.k);
+  const sel=Q.ve&&Q.ve!=='*'?baseVe(Q.ve):baseVe(rows[0].ve), present=new Set(RP.rows.map(r=>baseVe(r.ve)));
+  const kmT=(rows.find(r=>baseVe(r.ve)===sel)||rows[0]).km;
+  $('rpVeh').innerHTML=`${vehSVG(sel)}<div><span class="note">Tipología seleccionada</span><b>${esc(sel||'—')}</b><span class="note">Factor de tránsito ×${nf.format(factorDe(sel))}</span></div>`;
+  $('rpKpis').innerHTML='';$('rpBars').innerHTML='';$('rpMsg').textContent='Ubicando origen y destino…';
+  try{
+    await loadLeaflet();
+    if(!LMAP) initMap();
+    lockMap(true);
+    setTimeout(()=>LMAP.invalidateSize(),50);
+    const a=await geocode(p.oc,p.oc?p.o:p.co), b=await geocode(p.dc,p.dc?p.d:p.dd);
+    if(seq!==drawSeq) return;
+    if(!a||!b) throw new Error(`No se pudo ubicar ${!a?'el origen ('+(p.co||p.o)+')':'el destino ('+(p.dd||p.d)+')'} en el mapa: la tarifa no trae código DANE.`);
+    $('rpMsg').textContent='Calculando ruta…';
+    const rt=await osrmRoute(a,b);
+    if(seq!==drawSeq) return;
+    if(LLAY) LLAY.remove();
+    const pts=rt.geometry.coordinates.map(c=>[c[1],c[0]]);
+    const casing=L.polyline(pts,{color:'#FFFFFF',weight:9,opacity:.9}), line=L.polyline(pts,{color:'#38AC36',weight:5,opacity:1});
+    LLAY=L.layerGroup([casing,line,
+      L.circleMarker([a.lat,a.lon],{radius:7,color:'#111F51',fillColor:'#fff',fillOpacity:1,weight:3}).bindTooltip('Origen: '+(p.co||p.o)),
+      L.circleMarker([b.lat,b.lon],{radius:7,color:'#111F51',fillColor:'#38AC36',fillOpacity:1,weight:3}).bindTooltip('Destino: '+(p.dd||p.d))]).addTo(LMAP);
+    LMAP.fitBounds(line.getBounds(),{padding:[24,24]});
+    const km=rt.distance/1000, hAuto=rt.duration/3600, hCarga=hAuto*factorDe(sel), jor=CFG.horas_conduccion_dia||10;
+    $('rpKpis').innerHTML=[
+      ['Distancia simulada',nf.format(Math.round(km))+' km'],
+      ['Distancia en tarifa',kmT!=null?nf.format(kmT)+' km':'—'],
+      ['Tiempo en automóvil',hfmt(hAuto)],
+      [`Estimado ${sel.toLowerCase()} cargada`,hfmt(hCarga),1],
+      ['Velocidad promedio estimada',nf.format(Math.round(km/hCarga))+' km/h'],
+      ['Jornadas de conducción',`${Math.max(1,Math.ceil(hCarga/jor))} (${jor} h/día)`]
+    ].map(k=>`<div${k[2]?' class="hl"':''}><span>${esc(k[0])}</span><b>${esc(k[1])}</b></div>`).join('');
+    const hs=TIPOS.map(t=>({t,h:hAuto*factorDe(t)})), mx=Math.max(...hs.map(x=>x.h));
+    $('rpBars').innerHTML=hs.map(x=>`<div class="rb${x.t===sel?' sel':''}${present.has(x.t)?'':' off'}" title="${present.has(x.t)?'':'Sin tarifa en esta consulta'}"><span>${x.t.charAt(0)+x.t.slice(1).toLowerCase()}</span><i style="width:${x.h/mx*100}%"></i><b>${hfmt(x.h)}</b></div>`).join('');
+    const notas=[];
+    if(a.aprox||b.aprox) notas.push('Ubicación aproximada: se usó la cabecera municipal.');
+    if(kmT>0&&Math.abs(km/kmT-1)>.2) notas.push(`La ruta simulada difiere ${nf.format(Math.round(Math.abs(km/kmT-1)*100))} % de la distancia de la tarifa.`);
+    notas.push('Simulación de referencia: no considera estado de vías, peajes, paradas ni restricciones de horario.');
+    $('rpMsg').textContent=notas.join(' ');
+  }catch(err){ if(seq===drawSeq) $('rpMsg').textContent=err.message; }
+}
+
+/* ------------------------- Tarifas de mercado RNDC -------------------------
+   Archivos que publica Databricks (cifrados) y entrega el Worker: /api/mercado (tarifa actual por
+   corredor × grupo × configuración) y /api/mercado/series (evolución mensual, se carga al abrir una gráfica).
+   Si aún no están publicados el Worker responde 204 y aquí no se muestra nada.
+   ---------------------------------------------------------------------------------- */
+let MERC, SERIES;          // undefined: sin cargar · null: no publicado · objeto: datos
+const SKMAP=new Map();     // clave de serie → registro de tarifa actual
+const MESES=['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
+const mesTxt=m=>m&&String(m).length===6?MESES[+String(m).slice(4)-1]+'-'+String(m).slice(0,4):(m||'—');
+const pct1=x=>x==null?'—':nf.format(Math.round(x*1000)/10)+' %';
+const CFGTXT={'3':'Doble troque (3)','3S3':'Tractomula (3S3)','TODAS':'Todas las configuraciones'};
+const GRUPOS=['CEMENTO','AGREGADOS','MATERIAS PRIMAS'];
+const grpTxt=g=>g.charAt(0)+g.slice(1).toLowerCase();
+const serieKey=t=>`${t.LLAVE_OD}|${t.GRUPO_PRODUCTO}|${t.CONFIGURACION}|${t.FUENTE}`;
+async function cargarGz(path){
+  const r=await api(path);
+  if(r.status===204) return null;
+  return {j:JSON.parse(await gunzipText(new Uint8Array(await r.arrayBuffer()))),act:r.headers.get('X-Actualizado')||''};
+}
+async function loadMercado(){
+  try{
+    const x=await cargarGz('/api/mercado');
+    if(x&&x.j&&Array.isArray(x.j.tarifas)&&x.j.tarifas.length){
+      const idx=new Map(), rows=x.j.tarifas.filter(t=>GRUPOS.includes(t.GRUPO_PRODUCTO));
+      rows.forEach(t=>{idx.set(t.LLAVE_OD+'|'+t.GRUPO_PRODUCTO+'|'+t.CONFIGURACION,t);SKMAP.set(serieKey(t),t);});
+      MERC={gen:x.j.generado||x.act,mes:x.j.mes_vencido,rows,idx};
+    } else MERC=null;
+  }catch(e){console.warn('Tarifas de mercado no disponibles:',e.message);MERC=null;}
+  $('t-mer').hidden=!(MERC&&CAN[PROF].includes('mer'));
+  if(MERC) merInit();
+  fillMercado();
+}
+// Grupo del RNDC para una tarifa de Torre: por familia (fp) si viene; si no, por el producto / la operación
+function grupoDe(r){
+  const f=norm(r.fp);
+  if(f){if(/agreg/.test(f))return 'AGREGADOS';if(/materia/.test(f))return 'MATERIAS PRIMAS';if(/granel|ensac|cement|empac/.test(f))return 'CEMENTO';return null;}
+  const m=norm(r.m), op=norm(r.op);
+  if(/materia prima/.test(op)) return 'MATERIAS PRIMAS';
+  if(/agregad|arena|grava|triturad|balasto/.test(m)) return 'AGREGADOS';
+  if(/cemento|granel|empac|ensac|saco|big ?bag/.test(m)) return 'CEMENTO';
+  return null;
+}
+function cfgDe(r){const s=String(r.sc||'').toUpperCase().replace(/\s/g,'');if(s==='3'||s==='3S3')return s;const v=baseVe(r.ve);return v==='TRACTOMULA'?'3S3':v==='DOBLETROQUE'?'3':null;}
+function mercadoDe(r){
+  if(!MERC) return null;
+  const o=ocOf(r), d=dcOf(r), g=grupoDe(r);
+  if(!o||!d||!g) return null;
+  const c=cfgDe(r), k=o+'-'+d+'|'+g+'|';
+  return (c&&MERC.idx.get(k+c))||(g==='CEMENTO'&&MERC.idx.get(k+'TODAS'))||null;
+}
+// Sin tarifa de terceros y todo con valor pagado 0 = flota propia
+const soloPropia=t=>!(t.TARIFA_TON>0)&&(t.PCT_PROPIA==null||t.PCT_PROPIA>=0.999);
+const etiquetaMer=t=>t.FUENTE==='FLETES_RNDC_CEMENTO'?'Cemento – todas las configuraciones (histórico tablero RNDC)':`${grpTxt(t.GRUPO_PRODUCTO)} · ${CFGTXT[t.CONFIGURACION]||t.CONFIGURACION}`;
+function mkHTML(t,r){
+  const head=`<div class="mk-h"><span>Mercado RNDC · ${esc(etiquetaMer(t))}</span>${t.CONFIABLE==='NO'?'<em class="badge" title="Menos de 30 t o menos de 3 viajes de tercero en el mes">Pocos datos</em>':''}</div>`;
+  if(soloPropia(t)) return head+`<div class="mk-row"><b>100 % flota propia</b> en este corredor (${esc(mesTxt(t.MES_TARIFA))}): no hubo pagos a terceros con qué calcular una tarifa.</div>`;
+  const v=t.VAR_VS_ANTERIOR, ant=t.MESES_ANTIGUEDAD>0?` · <span class="badge">tarifa de hace ${t.MESES_ANTIGUEDAD} ${t.MESES_ANTIGUEDAD===1?'mes':'meses'}</span>`:'';
+  let cmp='';
+  if(r&&r.fl>0&&/tonelada/i.test(D.unidad||'')){
+    const p=(r.fl/t.TARIFA_TON-1)*100;
+    cmp=`<div class="mk-row">Esta tarifa está <b class="${p>0.05?'up':p<-0.05?'down':''}">${Math.abs(p)<0.05?'igual al':nf.format(Math.abs(Math.round(p*10)/10))+' % '+(p>0?'por encima del':'por debajo del')}</b> mercado.</div>`;
+  }
+  const bar=t.PCT_PROPIA!=null&&t.PCT_TERCERO!=null?`<div class="flota" title="% de toneladas en ${esc(mesTxt(t.MES_TARIFA))}"><i class="p" style="width:${t.PCT_PROPIA*100}%"></i><i class="t" style="width:${t.PCT_TERCERO*100}%"></i></div><div class="flota-l"><span>Flota propia ${pct1(t.PCT_PROPIA)}</span><span>Tercerizada ${pct1(t.PCT_TERCERO)}</span></div>`:'';
+  return head+`<div class="mk-v num">${fmt.format(t.TARIFA_TON)} <small>/ t</small></div>
+    <div class="mk-row"><span>Mes de referencia: <b>${esc(mesTxt(t.MES_TARIFA))}</b>${ant}</span>
+      ${v!=null?`<span>Vs. anterior: <b class="${v>0?'up':v<0?'down':''}">${v>0?'▲':v<0?'▼':''} ${pct1(Math.abs(v))}</b></span>`:''}
+      ${t.TARIFA_PROM_3M!=null?`<span>Prom. 3 meses: <b>${fmt.format(t.TARIFA_PROM_3M)}</b></span>`:''}
+      ${t.VIAJES_TERCERO!=null?`<span>${nf.format(t.VIAJES_TERCERO)} viajes de tercero · ${nf.format(t.EMPRESAS_TERCERO||0)} empresas</span>`:''}</div>
+    ${cmp}${bar}<button type="button" class="lnk" data-sk="${esc(serieKey(t))}">Ver evolución mensual</button>`;
+}
+function fillMercado(){
+  document.querySelectorAll('.mk[data-ri]').forEach(el=>{
+    const r=RES[+el.dataset.ri], t=r&&mercadoDe(r);
+    el.hidden=!t; el.innerHTML=t?mkHTML(t,r):'';
+  });
+}
+/* Pestaña Mercado: consulta de cualquier corredor */
+let merListo=false;
+function merInit(){
+  if(merListo) return; merListo=true;
+  const os=new Set(), ds=new Set();
+  MERC.rows.forEach(t=>{os.add(t.ORIGEN);ds.add(t.DESTINO);});
+  const opts=s=>[...s].filter(Boolean).sort((a,b)=>a.localeCompare(b,'es')).map(x=>`<option value="${esc(x)}">`).join('');
+  $('m-ol').innerHTML=opts(os);$('m-dl').innerHTML=opts(ds);
+  $('m-g').innerHTML='<option value="">Grupo: todos</option>'+GRUPOS.map(g=>`<option value="${g}">${grpTxt(g)}</option>`).join('');
+  $('merNote').textContent=`${nf.format(MERC.rows.length)} tarifas · mes vencido ${mesTxt(MERC.mes)}`;
+  $('merGen').textContent=MERC.gen?new Date(MERC.gen).toLocaleString('es-CO',{dateStyle:'medium',timeStyle:'short'}):'—';
+  ['m-o','m-d'].forEach(id=>$(id).oninput=merRender);
+  ['m-g','m-c','m-conf'].forEach(id=>$(id).onchange=merRender);
+}
+function merRender(){
+  if(!MERC){$('merList').innerHTML='<p class="note">Las tarifas de mercado aún no están publicadas.</p>';return;}
+  const o=norm($('m-o').value), d=norm($('m-d').value), g=$('m-g').value, c=$('m-c').value, conf=$('m-conf').checked;
+  const rows=MERC.rows.filter(t=>(!o||norm(t.ORIGEN).includes(o))&&(!d||norm(t.DESTINO).includes(d))&&(!g||t.GRUPO_PRODUCTO===g)
+    &&(!c||t.CONFIGURACION===c||t.CONFIGURACION==='TODAS')&&(!conf||t.CONFIABLE==='SI'))
+    .sort((a,b)=>(o||d)?a.ORIGEN.localeCompare(b.ORIGEN,'es')||a.DESTINO.localeCompare(b.DESTINO,'es')||a.GRUPO_PRODUCTO.localeCompare(b.GRUPO_PRODUCTO):(b.TON_TOTAL||0)-(a.TON_TOTAL||0));
+  $('merList').innerHTML=rows.slice(0,60).map(t=>`<div class="panel mer-card"><div class="mer-od"><b>${esc(t.ORIGEN)}</b> → <b>${esc(t.DESTINO)}</b></div><div class="mk">${mkHTML(t,null)}</div></div>`).join('')||'<p class="note">No hay tarifas de mercado con esos filtros.</p>';
+  $('merInfo').textContent=rows.length?`${o||d?'':'Corredores con más toneladas. '}Mostrando ${nf.format(Math.min(60,rows.length))} de ${nf.format(rows.length)}${rows.length>60?' · use los filtros para acotar':''}.`:'';
+}
+/* Gráfica de evolución (SVG, sin librerías). Los meses sin dato no se interpolan; los no confiables van atenuados. */
+document.addEventListener('click',e=>{const b=e.target.closest('button[data-sk]');if(b)openChart(b.dataset.sk);});
+$('chX').onclick=()=>$('chDlg').close();
+async function openChart(sk){
+  const t=SKMAP.get(sk); if(!t) return;
+  $('chT').textContent=`${t.ORIGEN} → ${t.DESTINO}`;$('chSub').textContent=etiquetaMer(t);
+  $('chSvg').innerHTML='<p class="note">Cargando serie…</p>';$('chLeg').innerHTML='';
+  if(!$('chDlg').open) $('chDlg').showModal();
+  track('mercado',{o:t.ORIGEN,d:t.DESTINO,gp:t.GRUPO_PRODUCTO,cf:t.CONFIGURACION});
+  if(SERIES===undefined){try{const x=await cargarGz('/api/mercado/series');SERIES=x&&x.j&&x.j.series||null;}catch(e){SERIES=null;}}
+  const ss=[];
+  if(SERIES&&SERIES[sk]) ss.push({n:etiquetaMer(t),c:'var(--green)',p:SERIES[sk]});
+  const hk=`${t.LLAVE_OD}|CEMENTO|TODAS|FLETES_RNDC_CEMENTO`;
+  if(t.GRUPO_PRODUCTO==='CEMENTO'&&hk!==sk&&SERIES&&SERIES[hk]) ss.push({n:'Cemento – todas las configuraciones (histórico tablero RNDC)',c:'var(--lav)',p:SERIES[hk]});
+  if(!ss.length){$('chSvg').innerHTML='<p class="note">No hay serie mensual publicada para este corredor.</p>';return;}
+  $('chSvg').innerHTML=lineChart(ss);
+  $('chLeg').innerHTML=ss.map(s=>`<span><i style="background:${s.c}"></i>${esc(s.n)}</span>`).join('')+'<span><i class="hollow"></i>Mes con pocos datos</span>';
+}
+function lineChart(ss){
+  const mi=m=>+String(m).slice(0,4)*12+(+String(m).slice(4)-1);
+  const all=ss.flatMap(s=>s.p), xs=all.map(p=>mi(p[0])), ys=all.map(p=>p[1]);
+  const x0=Math.min(...xs), x1=Math.max(...xs,x0+1), lo=Math.min(...ys), hi=Math.max(...ys), pad=(hi-lo)*.12||hi*.1||1;
+  const y0=Math.max(0,lo-pad), y1=hi+pad, W=760, H=280, L0=78, R0=30, T0=12, B0=34;
+  const X=m=>L0+(mi(m)-x0)/(x1-x0)*(W-L0-R0), Y=v=>T0+(1-(v-y0)/(y1-y0))*(H-T0-B0);
+  let g='';
+  for(let i=0;i<=4;i++){const v=y0+(y1-y0)*i/4,y=Y(v);g+=`<line x1="${L0}" x2="${W-R0}" y1="${y}" y2="${y}" stroke="var(--line)"/><text x="${L0-8}" y="${y+4}" text-anchor="end">${esc(fmt.format(Math.round(v)))}</text>`;}
+  const paso=Math.max(1,Math.ceil((x1-x0+1)/10));
+  for(let k=x0;k<=x1;k+=paso){const m=String(Math.floor(k/12))+String(k%12+1).padStart(2,'0');g+=`<text x="${X(m)}" y="${H-10}" text-anchor="middle">${esc(mesTxt(m))}</text>`;}
+  [...ss].reverse().forEach(s=>{          // la serie principal se dibuja de última (encima)
+    const p=[...s.p].sort((a,b)=>mi(a[0])-mi(b[0]));
+    let d='';p.forEach((q,i)=>{const cont=i>0&&mi(q[0])-mi(p[i-1][0])===1;d+=`${cont?'L':'M'}${X(q[0]).toFixed(1)} ${Y(q[1]).toFixed(1)} `;});
+    g+=`<path d="${d}" fill="none" stroke="${s.c}" stroke-width="2.5"/>`;
+    p.forEach(q=>{g+=`<circle cx="${X(q[0]).toFixed(1)}" cy="${Y(q[1]).toFixed(1)}" r="4" fill="${q[2]?s.c:'var(--surface)'}" stroke="${s.c}" stroke-width="2"${q[2]?'':' opacity=".7"'}><title>${esc(mesTxt(q[0]))}: ${esc(fmt.format(q[1]))} / t${q[2]?'':' (pocos datos)'}</title></circle>`;});
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Evolución mensual de la tarifa de mercado">${g}</svg>`;
+}
+
 /* ------------------------- Navegación ------------------------- */
 function show(v){
   if(!CAN[PROF].includes(v)) v=CAN[PROF][0];
   const view=v==='log'||v==='gen'?'chat':v;
-  ['chat','tab','bi','usr'].forEach(x=>$('v-'+x).hidden=x!==view);
+  ['chat','mer','tab','bi','usr'].forEach(x=>$('v-'+x).hidden=x!==view);
   VIEWS.forEach(x=>$('t-'+x).setAttribute('aria-selected',x===v));
   if(view==='chat'&&v!==MOD) setMod(v);
   if(v==='tab') renderTab();
+  if(v==='mer') merRender();
   if(v==='bi') (EV?biRender():biLoad());
   if(v==='usr') usrLoad();
 }
@@ -547,7 +862,9 @@ function start(){
   $('login').hidden=true;$('app').hidden=false;
   $('whoName').innerHTML=`${esc(NAME)} <span class="pill">${esc(PROF)}</span>`;
   VIEWS.forEach(x=>$('t-'+x).hidden=!CAN[PROF].includes(x));
+  $('t-mer').hidden=true;            // aparece solo si las tarifas de mercado están publicadas
   build();initTab();MOD='';show(CAN[PROF][0]);
+  loadMercado();
 }
 
 init();
