@@ -299,6 +299,19 @@ body.map-open{overflow:hidden}
 .mer-card .mk{margin-top:8px;border:0;padding:0;background:none}
 .mer-od{font-size:14px}
 #chDlg{width:min(880px,94vw);max-width:none;padding:0}
+.com-f{grid-template-columns:repeat(4,minmax(0,1fr))}
+.com-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:16px;margin-top:16px;align-items:start}
+.com-bars{display:grid;gap:8px;font-size:12.5px}
+.com-bars .cb{display:grid;grid-template-columns:120px minmax(0,1fr) 52px 78px;gap:8px;align-items:center}
+.com-bars .cb span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.com-bars .cb i{display:block;height:12px;border-radius:6px}
+.com-bars .cb b{text-align:right;font-variant-numeric:tabular-nums}
+.com-bars .cb em{font-style:normal;text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
+#comLine svg{width:100%;height:auto;font-size:11px;fill:var(--muted)}
+.cp-tbl{margin-top:6px}
+.cp-tbl table{font-size:12.5px}
+.cp-tbl td,.cp-tbl th{padding:5px 8px}
+#comKpis{grid-template-columns:repeat(4,minmax(0,1fr))}
 .ch{display:grid;gap:12px;padding:20px}
 .ch-h{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
 .ch-svg svg{width:100%;height:auto;font-size:11px;fill:var(--muted)}
@@ -306,7 +319,7 @@ body.map-open{overflow:hidden}
 .ch-leg i{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px;vertical-align:-1px}
 .ch-leg i.hollow{background:var(--surface);border:2px solid var(--green);box-sizing:border-box}
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .flota .p{background:var(--lav)}}
-@media (max-width:900px){.rp-grid{grid-template-columns:minmax(0,1fr)}#rpMap{height:320px}.mer-f{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:900px){.rp-grid{grid-template-columns:minmax(0,1fr)}#rpMap{height:320px}.mer-f{grid-template-columns:repeat(2,minmax(0,1fr))}.com-grid{grid-template-columns:minmax(0,1fr)}#comKpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:560px){
   .route-panel{padding:12px}
   .rp-h{flex-direction:column;align-items:stretch}
@@ -360,6 +373,7 @@ body.map-open{overflow:hidden}
       <button role="tab" id="t-log" aria-selected="true" data-v="log">Fletes Logitrans</button>
       <button role="tab" id="t-gen" aria-selected="false" data-v="gen">Fletes Otros OPL</button>
       <button role="tab" id="t-mer" aria-selected="false" data-v="mer" hidden>Mercado RNDC</button>
+      <button role="tab" id="t-com" aria-selected="false" data-v="com" hidden>Competencia</button>
       <button role="tab" id="t-tab" aria-selected="false" data-v="tab">Tarifas</button>
       <button role="tab" id="t-bi" aria-selected="false" data-v="bi">Indicadores</button>
       <button role="tab" id="t-usr" aria-selected="false" data-v="usr">Usuarios</button>
@@ -420,6 +434,28 @@ body.map-open{overflow:hidden}
       <div class="mer-list" id="merList"></div>
       <p class="note" id="merInfo"></p>
       <p class="note">Fuente: RNDC – Ministerio de Transporte (detalle de remesas), valor pagado a transportadores terceros. Flota propia = viajes reportados con valor pagado 0. Tarifa confiable: al menos 30 t y 3 viajes de tercero en el mes. Actualizado: <span id="merGen"></span>.</p>
+    </div>
+
+    <!-- Competencia -->
+    <div id="v-com" hidden>
+      <div class="sec-h"><h2>Fletes de la competencia</h2><p id="comNote"></p></div>
+      <div class="filters mer-f com-f">
+        <input id="c-o" list="c-ol" placeholder="Origen o planta (ej. Rioclaro)" aria-label="Origen o planta" autocomplete="off"><datalist id="c-ol"></datalist>
+        <input id="c-d" list="c-dl" placeholder="Destino (municipio)" aria-label="Destino" autocomplete="off"><datalist id="c-dl"></datalist>
+        <select id="c-c" aria-label="Cementera"></select>
+        <select id="c-p" aria-label="Periodo"><option value="12">Últimos 12 meses</option><option value="24">Últimos 24 meses</option><option value="0">Todo el histórico</option></select>
+      </div>
+      <div id="comBody">
+        <div class="kpis" id="comKpis"></div>
+        <div class="com-grid">
+          <div class="panel"><h3>Flete ponderado mensual por cementera</h3><div class="ch-svg" id="comLine"></div><p class="note" style="margin:6px 0 0">COP por tonelada, ponderado por toneladas. Las 6 cementeras con más toneladas en la selección.</p></div>
+          <div class="panel"><h3>Participación en toneladas</h3><div class="com-bars" id="comBars"></div><p class="note" style="margin:6px 0 0">A la derecha, flete ponderado del periodo.</p></div>
+        </div>
+        <div class="panel" style="margin-top:16px"><h3>Detalle planta → destino</h3>
+          <div class="tbl"><table><thead><tr><th>Cementera</th><th>Planta</th><th>Destino</th><th class="r">Último flete</th><th class="r">Vs. mes anterior</th><th class="r">Toneladas</th></tr></thead><tbody id="comTab"></tbody></table></div>
+          <p class="note" id="comInfo"></p></div>
+      </div>
+      <p class="note">Fuente: FLETES RNDC (tablero Red Nacional Despachos, RNDC – Ministerio de Transporte), flete ponderado por toneladas de cada cementera; no incluye Argos ni separa tractomula / doble troque. Actualizado: <span id="comGen"></span>.</p>
     </div>
 
     <!-- Tarifas -->

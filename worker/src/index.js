@@ -38,7 +38,7 @@
    ===================================================================== */
 
 const PERM = { fletes: 'read:fletes', bi: 'read:indicadores', admin: 'admin:usuarios' };
-const EVENTOS = new Set(['ingreso', 'reingreso', 'consulta', 'sin_resultado', 'salida', 'mercado']);
+const EVENTOS = new Set(['ingreso', 'reingreso', 'consulta', 'sin_resultado', 'salida', 'mercado', 'competencia']);
 // Campos que el navegador puede mandar en un evento (todo lo demás se descarta)
 const CAMPOS = { dev: 20, mod: 20, o: 160, d: 160, m: 80, op: 80, ve: 80, opr: 120, s: 40, q: 120, r: 60, fmin: 0, fmax: 0, gp: 40, cf: 10 };
 const DATA_TTL_MS = 120_000;   // cuánto tiempo se reutilizan los archivos descifrados en memoria
@@ -84,6 +84,8 @@ export default {
           return await entregar(env, 'mercado', allowed);
         case 'GET /api/mercado/series':          // series mensuales para la gráfica (204 si aún no se publican)
           return await entregar(env, 'mercadoSeries', allowed);
+        case 'GET /api/competencia':             // fletes de la competencia por cementera (204 si aún no se publican)
+          return await entregar(env, 'competencia', allowed);
         case 'POST /api/eventos':
           return await guardarEvento(req, env, user, allowed);
         case 'GET /api/eventos':
@@ -210,6 +212,7 @@ const ARCHIVOS = {
   fletes: env => env.DATA_PATH || 'data/fletes.enc.json',
   mercado: env => env.MERCADO_PATH || 'data/mercado_actual.enc.json',
   mercadoSeries: env => env.MERCADO_SERIES_PATH || 'data/mercado_series.enc.json',
+  competencia: env => env.COMPETENCIA_PATH || 'data/competencia.enc.json',
 };
 const cacheArchivos = new Map();   // nombre → { at, k, etag, gz, act, n } o { at, k, falta: true }
 

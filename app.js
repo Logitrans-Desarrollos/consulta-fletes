@@ -24,8 +24,8 @@ const PERFILES={
   Consulta:'Fletes Logitrans y general (solo el asistente).'};
 // Qué pestañas ve cada perfil. El Worker aplica los permisos de verdad (los datos e indicadores
 // solo salen con el permiso correspondiente en el token); esto solo ordena la interfaz.
-const CAN={Administrador:['log','gen','mer','tab','bi','usr'],Profesional:['log','gen','mer','tab','bi'],Consulta:['log','gen','mer']};
-const VIEWS=['log','gen','mer','tab','bi','usr'];
+const CAN={Administrador:['log','gen','mer','com','tab','bi','usr'],Profesional:['log','gen','mer','com','tab','bi'],Consulta:['log','gen','mer','com']};
+const VIEWS=['log','gen','mer','com','tab','bi','usr'];
 const DEV=/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)?'Móvil':'Escritorio';
 
 let CFG={auth0:{},api:'',proveedor_propio:'1000000001',nombre_propio:'Logitrans'}, USER=null, NAME='', PROF='Consulta', D=null, ROWS=[];
@@ -282,6 +282,7 @@ function answer(){
         ${r.ob?`<div style="grid-column:1/-1"><span>Observaciones</span>${esc(r.ob)}</div>`:''}
       </div>
       <div class="mk" data-ri="${i}" hidden></div>
+      <div class="mk cp" data-ri="${i}" hidden></div>
     </div>`).join('');
   const more=rows.length>30?`<p class="note">Mostrando 30 de ${rows.length}.${CAN[PROF].includes('tab')?' Vea el detalle completo en la pestaña Tarifas.':''}</p>`:'';
   const d=say(`${head}<div class="res" style="margin-top:10px">${cards}</div>${more}`); d.style.maxWidth='100%';
@@ -294,6 +295,7 @@ function answer(){
   $('toTab').onclick=()=>{show('tab');sel('f-o',min.o);sel('f-d',min.d);sel('f-m',Q.m);sel('f-op',!Q.op||Q.op==='*'?'':Q.op);sel('f-ve',Q.ve==='*'?'':Q.ve);sel('f-tr',MOD==='log'?min.tr:'');renderTab();};
   $('cin').placeholder='Escriba “nueva” para otra consulta';
   fillMercado();
+  fillCompetencia();
   routePanel(rows);
 }
 function restart(){if($('rpWrap').classList.contains('full'))$('rpFull').click();$('rp').hidden=true;RES=[];Q={};step=0;$('clog').innerHTML='';say(`Hola, <b>${esc((NAME||USER).split(' ')[0])}</b>. Le ayudo a encontrar el valor del flete. Elija las opciones o escriba para filtrarlas.`);ask();}
@@ -457,15 +459,58 @@ async function loadCoords(){
   if(COORDS!==undefined) return;
   try{const r=await fetch('data/coordenadas.json',{cache:'no-store'});COORDS=r.ok?await r.json():null;}catch(e){COORDS=null;}
 }
+// Coordenadas oficiales DIVIPOLA (DANE) por código de centro poblado: data/coordenadas_dane.json
+let DANE=undefined;
+async function loadDane(){
+  if(DANE!==undefined) return;
+  try{const r=await fetch('data/coordenadas_dane.json');DANE=r.ok?await r.json():null;}catch(e){DANE=null;}
+}
+const munDe=c=>String(c||'').slice(0,5);
+const coordOf=c=>{if(!DANE||!c)return null;const p=DANE[c]||DANE[munDe(c)+'000'];return p?{lat:p[0],lon:p[1],aprox:!DANE[c]}:null;};
+function kmEntre(a,b){const R=Math.PI/180,dla=(b.lat-a.lat)*R,dlo=(b.lon-a.lon)*R,x=Math.sin(dla/2)**2+Math.cos(a.lat*R)*Math.cos(b.lat*R)*Math.sin(dlo/2)**2;return 12742*Math.asin(Math.sqrt(x));}
+// Origen de una tarifa de Torre: coordenadas de la planta/sede por nombre (data/coordenadas.json) o DIVIPOLA por código
+function ptOrigen(r){
+  const up=x=>String(x||'').toUpperCase().trim(), c=COORDS&&(COORDS[up(r.co)]||COORDS[up(r.o)]);
+  return c?{lat:+c[0],lon:+c[1]}:coordOf(ocOf(r));
+}
+// Código de municipio de destino por nombre (cuando la tarifa no trae código): solo si el nombre no es ambiguo
+let NOMB=null;
+function indexarNombres(){
+  NOMB=new Map();
+  const add=(n,c)=>{if(!n||!c)return;const k=norm(n);(NOMB.get(k)||NOMB.set(k,new Set()).get(k)).add(munDe(c));};
+  if(MERC) MERC.rows.forEach(t=>{add(t.DESTINO,t.COD_DESTINO);add(t.ORIGEN,t.COD_ORIGEN);});
+  if(COMP) Object.entries(COMP.dest).forEach(([c,n])=>add(n,c));
+}
+function codPorNombre(n){
+  if(!n) return '';
+  if(!NOMB) indexarNombres();
+  const q=norm(cleanName(n)), mun=new Set();
+  NOMB.forEach((set,k)=>{if(k===q||k.startsWith(q+' '))set.forEach(m=>mun.add(m));});
+  return mun.size===1?[...mun][0]+'000':'';
+}
+const dcMer=r=>dcOf(r)||codPorNombre(r.d);
+// ¿El punto B (código RNDC / planta) está cerca del origen A? Mismo código, mismo municipio o a ≤ 5 km.
+const RADIO_KM=5;
+function cerca(codA,ptA,codB,ptB){
+  if(codA&&codA===codB) return {tipo:'exacto',km:0};
+  const a=ptA||coordOf(codA), b=ptB||coordOf(codB);
+  const k=a&&b?kmEntre(a,b):null;
+  if(k!=null&&k<=RADIO_KM) return {tipo:'cerca',km:k};
+  if(codA&&codB&&munDe(codA)===munDe(codB)) return {tipo:'municipio',km:k};
+  return null;
+}
 async function geoWait(){const w=geoLast+1100-Date.now();if(w>0)await new Promise(r=>setTimeout(r,w));geoLast=Date.now();}   // Nominatim: máx. 1 consulta/s
-async function geocode(code,name){
-  await loadCoords();
-  const cc=COORDS&&(COORDS[code]||COORDS[String(name||'').toUpperCase().trim()]);
+async function geocode(code,name,alt){
+  await loadCoords(); await loadDane();
+  const up=x=>String(x||'').toUpperCase().trim();
+  const cc=COORDS&&(COORDS[up(name)]||COORDS[up(alt)]||COORDS[code]);
   if(cc) return {lat:+cc[0],lon:+cc[1],q:'coordenadas.json'};
-  const key=code||'n:'+norm(name), cache=jget(GEOK)||{};
+  const dv=coordOf(code); if(dv) return Object.assign({q:'DIVIPOLA'},dv);
+  const key=code||'n:'+norm(name)+'|'+norm(alt), cache=jget(GEOK)||{};
   if(cache[key]) return cache[key];
   const dep=code?DEPTOS[code.slice(0,2)]||'':'', mun=code&&code.slice(5)!=='000'?cleanName(DN[code.slice(0,5)+'000']):'', nm=cleanName(name||DN[code]);
-  const tries=[...new Set([[nm,mun,dep],[mun,dep],[nm,dep],[nm]].filter(t=>t[0]).map(t=>t.filter(Boolean).join(', ')+', Colombia'))];
+  const al=cleanName(alt);
+  const tries=[...new Set([[nm,mun,dep],[mun,dep],[nm,dep],[nm],[al,dep],[al]].filter(t=>t[0]).map(t=>t.filter(Boolean).join(', ')+', Colombia'))];
   for(let i=0;i<tries.length;i++){
     await geoWait();
     const r=await fetch(`${CFG.nominatim_url||'https://nominatim.openstreetmap.org'}/search?format=json&limit=1&countrycodes=co&accept-language=es&q=${encodeURIComponent(tries[i])}`);
@@ -570,9 +615,9 @@ async function drawRoute(i){
     if(!LMAP) initMap();
     lockMap(true);
     setTimeout(()=>LMAP.invalidateSize(),50);
-    const a=await geocode(p.oc,p.oc?p.o:p.co), b=await geocode(p.dc,p.dc?p.d:p.dd);
+    const a=await geocode(p.oc,p.co||p.o,p.o), b=await geocode(p.dc,p.dd||p.d,p.d);
     if(seq!==drawSeq) return;
-    if(!a||!b) throw new Error(`No se pudo ubicar ${!a?'el origen ('+(p.co||p.o)+')':'el destino ('+(p.dd||p.d)+')'} en el mapa: la tarifa no trae código DANE.`);
+    if(!a||!b) throw new Error(`No se pudo ubicar ${!a?'el origen ('+(p.co||p.o)+')':'el destino ('+(p.dd||p.d)+')'} en el mapa: la tarifa no trae código DANE y el nombre no se encontró. Puede agregarlo en data/coordenadas.json.`);
     $('rpMsg').textContent='Calculando ruta…';
     const rt=await osrmRoute(a,b);
     if(seq!==drawSeq) return;
@@ -596,6 +641,7 @@ async function drawRoute(i){
     $('rpBars').innerHTML=hs.map(x=>`<div class="rb${x.t===sel?' sel':''}${present.has(x.t)?'':' off'}" title="${present.has(x.t)?'':'Sin tarifa en esta consulta'}"><span>${x.t.charAt(0)+x.t.slice(1).toLowerCase()}</span><i style="width:${x.h/mx*100}%"></i><b>${hfmt(x.h)}</b></div>`).join('');
     const notas=[];
     if(a.aprox||b.aprox) notas.push('Ubicación aproximada: se usó la cabecera municipal.');
+    if(a.q&&a.q.includes(', Colombia')||b.q&&b.q.includes(', Colombia')) notas.push('Ubicación buscada por nombre (la tarifa no trae código DANE): verifique que el punto sea correcto.');
     if(kmT>0&&Math.abs(km/kmT-1)>.2) notas.push(`La ruta simulada difiere ${nf.format(Math.round(Math.abs(km/kmT-1)*100))} % de la distancia de la tarifa.`);
     notas.push('Simulación de referencia: no considera estado de vías, peajes, paradas ni restricciones de horario.');
     $('rpMsg').textContent=notas.join(' ');
@@ -622,14 +668,18 @@ async function cargarGz(path){
   return {j:JSON.parse(await gunzipText(new Uint8Array(await r.arrayBuffer()))),act:r.headers.get('X-Actualizado')||''};
 }
 async function loadMercado(){
+  await loadDane(); await loadCoords();
   try{
     const x=await cargarGz('/api/mercado');
     if(x&&x.j&&Array.isArray(x.j.tarifas)&&x.j.tarifas.length){
       const idx=new Map(), rows=x.j.tarifas.filter(t=>GRUPOS.includes(t.GRUPO_PRODUCTO));
-      rows.forEach(t=>{idx.set(t.LLAVE_OD+'|'+t.GRUPO_PRODUCTO+'|'+t.CONFIGURACION,t);SKMAP.set(serieKey(t),t);});
-      MERC={gen:x.j.generado||x.act,mes:x.j.mes_vencido,rows,idx};
+      const porDest=new Map();
+      rows.forEach(t=>{idx.set(t.LLAVE_OD+'|'+t.GRUPO_PRODUCTO+'|'+t.CONFIGURACION,t);SKMAP.set(serieKey(t),t);
+        const k=t.GRUPO_PRODUCTO+'|'+t.CONFIGURACION+'|'+munDe(t.COD_DESTINO);(porDest.get(k)||porDest.set(k,[]).get(k)).push(t);});
+      MERC={gen:x.j.generado||x.act,mes:x.j.mes_vencido,rows,idx,porDest};
     } else MERC=null;
   }catch(e){console.warn('Tarifas de mercado no disponibles:',e.message);MERC=null;}
+  NOMB=null;
   $('t-mer').hidden=!(MERC&&CAN[PROF].includes('mer'));
   if(MERC) merInit();
   fillMercado();
@@ -645,18 +695,32 @@ function grupoDe(r){
   return null;
 }
 function cfgDe(r){const s=String(r.sc||'').toUpperCase().replace(/\s/g,'');if(s==='3'||s==='3S3')return s;const v=baseVe(r.ve);return v==='TRACTOMULA'?'3S3':v==='DOBLETROQUE'?'3':null;}
+// Tarifa de mercado para una tarifa de Torre: mismo destino (o mismo municipio de destino) y origen RNDC
+// con el mismo código, en el mismo municipio o a ≤ 5 km (p. ej. Argos Rioclaro ↔ Sonsón en el RNDC).
+const cmpArr=(a,b)=>{for(let i=0;i<a.length;i++){if(a[i]!==b[i])return a[i]<b[i]?-1:1;}return 0;};
 function mercadoDe(r){
   if(!MERC) return null;
-  const o=ocOf(r), d=dcOf(r), g=grupoDe(r);
-  if(!o||!d||!g) return null;
-  const c=cfgDe(r), k=o+'-'+d+'|'+g+'|';
-  return (c&&MERC.idx.get(k+c))||(g==='CEMENTO'&&MERC.idx.get(k+'TODAS'))||null;
+  const o=ocOf(r), pt=ptOrigen(r), d=dcMer(r), g=grupoDe(r);
+  if((!o&&!pt)||!d||!g) return null;
+  const c=cfgDe(r);
+  const buscar=cf=>{
+    let best=null;
+    for(const t of MERC.porDest.get(g+'|'+cf+'|'+munDe(d))||[]){
+      const m=cerca(o,pt,t.COD_ORIGEN,null); if(!m) continue;
+      const sc=[m.tipo==='exacto'?0:m.tipo==='cerca'?1:2, t.COD_DESTINO===d?0:1, t.CONFIABLE==='SI'?0:1, -(t.TON_TOTAL||0)];
+      if(!best||cmpArr(sc,best.sc)<0) best={t,m,sc};
+    }
+    return best;
+  };
+  const b=(c&&buscar(c))||(g==='CEMENTO'&&buscar('TODAS'))||null;
+  return b?Object.assign({},b.t,{_m:b.m,_dExacto:b.t.COD_DESTINO===d}):null;
 }
 // Sin tarifa de terceros y todo con valor pagado 0 = flota propia
 const soloPropia=t=>!(t.TARIFA_TON>0)&&(t.PCT_PROPIA==null||t.PCT_PROPIA>=0.999);
 const etiquetaMer=t=>t.FUENTE==='FLETES_RNDC_CEMENTO'?'Cemento – todas las configuraciones (histórico tablero RNDC)':`${grpTxt(t.GRUPO_PRODUCTO)} · ${CFGTXT[t.CONFIGURACION]||t.CONFIGURACION}`;
 function mkHTML(t,r){
-  const head=`<div class="mk-h"><span>Mercado RNDC · ${esc(etiquetaMer(t))}</span>${t.CONFIABLE==='NO'?'<em class="badge" title="Menos de 30 t o menos de 3 viajes de tercero en el mes">Pocos datos</em>':''}</div>`;
+  const m=t._m, via=m&&m.tipo!=='exacto'?`<div class="mk-row note">Corredor RNDC: ${esc(t.ORIGEN)} → ${esc(t.DESTINO)} (${m.tipo==='cerca'?'origen a '+nf.format(Math.round(m.km*10)/10)+' km':'mismo municipio de origen'})</div>`:(t._dExacto===false?`<div class="mk-row note">Corredor RNDC: ${esc(t.ORIGEN)} → ${esc(t.DESTINO)}</div>`:'');
+  const head=`<div class="mk-h"><span>Mercado RNDC · ${esc(etiquetaMer(t))}</span>${t.CONFIABLE==='NO'?'<em class="badge" title="Menos de 30 t o menos de 3 viajes de tercero en el mes">Pocos datos</em>':''}</div>${via}`;
   if(soloPropia(t)) return head+`<div class="mk-row"><b>100 % flota propia</b> en este corredor (${esc(mesTxt(t.MES_TARIFA))}): no hubo pagos a terceros con qué calcular una tarifa.</div>`;
   const v=t.VAR_VS_ANTERIOR, ant=t.MESES_ANTIGUEDAD>0?` · <span class="badge">tarifa de hace ${t.MESES_ANTIGUEDAD} ${t.MESES_ANTIGUEDAD===1?'mes':'meses'}</span>`:'';
   let cmp='';
@@ -673,7 +737,7 @@ function mkHTML(t,r){
     ${cmp}${bar}<button type="button" class="lnk" data-sk="${esc(serieKey(t))}">Ver evolución mensual</button>`;
 }
 function fillMercado(){
-  document.querySelectorAll('.mk[data-ri]').forEach(el=>{
+  document.querySelectorAll('.mk[data-ri]:not(.cp)').forEach(el=>{
     const r=RES[+el.dataset.ri], t=r&&mercadoDe(r);
     el.hidden=!t; el.innerHTML=t?mkHTML(t,r):'';
   });
@@ -738,15 +802,135 @@ function lineChart(ss){
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Evolución mensual de la tarifa de mercado">${g}</svg>`;
 }
 
+/* ------------------------- Competencia (fletes por cementera) -------------------------
+   Archivo data/competencia.enc.json (lo publica Databricks desde FLETES RNDC; sin Argos), entregado por
+   /api/competencia. Flete ponderado por toneladas, por mes × planta × destino. Sin configuración 3/3S3.
+   ---------------------------------------------------------------------------------- */
+let COMP;                  // undefined: sin cargar · null: no publicado · objeto: datos
+const PALETA=['#38AC36','#4C7BD9','#E0A100','#D9534F','#9B6FD1','#20A3A3','#8E8D8D'];
+async function loadCompetencia(){
+  await loadDane(); await loadCoords();
+  try{
+    const x=await cargarGz('/api/competencia');
+    if(x&&x.j&&Array.isArray(x.j.filas)&&x.j.filas.length){
+      const pl=x.j.plantas.map((p,i)=>Object.assign({i,pt:p.lat!=null&&p.lng!=null?{lat:p.lat,lon:p.lng}:null},p));
+      const filas=x.j.filas.map(f=>({mes:f[0],pl:pl[f[1]],d:f[2],f:f[3],t:f[4]}));
+      const porDest=new Map(); filas.forEach(f=>{const k=munDe(f.d);(porDest.get(k)||porDest.set(k,[]).get(k)).push(f);});
+      const meses=[...new Set(filas.map(f=>f.mes))].sort();
+      COMP={gen:x.j.generado||x.act,mes:x.j.mes_vencido||meses[meses.length-1],pl,filas,porDest,dest:x.j.destinos||{},meses};
+    } else COMP=null;
+  }catch(e){console.warn('Fletes de competencia no disponibles:',e.message);COMP=null;}
+  NOMB=null;
+  $('t-com').hidden=!(COMP&&CAN[PROF].includes('com'));
+  if(COMP) comInit();
+  fillCompetencia();
+}
+const ponderado=fs=>{let v=0,t=0;fs.forEach(f=>{v+=f.f*f.t;t+=f.t;});return t?v/t:null;};
+const mesAtras=(m,n)=>{let y=+m.slice(0,4),k=+m.slice(4)-1-n;while(k<0){k+=12;y--;}return String(y)+String(k+1).padStart(2,'0');};
+// Competencia para una tarifa de Torre: plantas cercanas al origen (≤ 5 km o mismo municipio) hacia el mismo municipio de destino
+function competenciaDe(r){
+  if(!COMP) return null;
+  const o=ocOf(r), d=dcMer(r); if(!d) return null;
+  const pt=ptOrigen(r), desde=mesAtras(COMP.mes,11);
+  const plOk=new Map();
+  const fs=(COMP.porDest.get(munDe(d))||[]).filter(f=>{
+    if(f.mes<desde) return false;
+    if(!plOk.has(f.pl)) plOk.set(f.pl,(o||pt)?cerca(o,pt,f.pl.o,f.pl.pt):null);
+    return !!plOk.get(f.pl);
+  });
+  if(!fs.length) return null;
+  const g=new Map(); fs.forEach(f=>{const k=f.pl.p;(g.get(k)||g.set(k,[]).get(k)).push(f);});
+  const items=[...g.entries()].map(([p,l])=>{
+    const ult=l.reduce((a,f)=>f.mes>a?f.mes:a,''), ul=l.filter(f=>f.mes===ult);
+    return {p,c:l[0].pl.c,m:plOk.get(l[0].pl),ult,f:ponderado(ul),f12:ponderado(l),t:l.reduce((a,f)=>a+f.t,0)};
+  }).sort((a,b)=>b.t-a.t);
+  return {items,dn:COMP.dest[d]||(fs[0]&&COMP.dest[fs[0].d])||''};
+}
+function cpHTML(x,r){
+  const rows=x.items.slice(0,6).map(i=>{
+    const p=r&&r.fl>0&&i.f?(r.fl/i.f-1)*100:null;
+    return `<tr><td><b>${esc(i.c)}</b><div class="note">${esc(i.p)}${i.m&&i.m.tipo==='cerca'?' · a '+nf.format(Math.round(i.m.km*10)/10)+' km':i.m&&i.m.tipo==='municipio'?' · mismo municipio':''}</div></td>
+      <td class="r num">${i.f?fmt.format(Math.round(i.f)):'—'}<div class="note">${esc(mesTxt(i.ult))}</div></td>
+      <td class="r num">${i.f12?fmt.format(Math.round(i.f12)):'—'}</td>
+      <td class="r">${p==null?'—':`<b class="${p>0.05?'up':p<-0.05?'down':''}">${p>0?'+':''}${nf.format(Math.round(p*10)/10)} %</b>`}</td></tr>`;}).join('');
+  return `<div class="mk-h"><span>Competencia hacia ${esc(x.dn||'este destino')} · plantas cercanas al origen</span></div>
+    <div class="tbl cp-tbl"><table><thead><tr><th>Cementera · planta</th><th class="r">Último flete</th><th class="r">Prom. 12 m</th><th class="r">Esta tarifa vs.</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <button type="button" class="lnk" data-com="${esc(JSON.stringify({o:'',d:x.dn}))}">Ver todas las cementeras hacia ${esc(x.dn||'este destino')}</button>`;
+}
+function fillCompetencia(){
+  document.querySelectorAll('.cp[data-ri]').forEach(el=>{
+    const r=RES[+el.dataset.ri], x=r&&competenciaDe(r);
+    el.hidden=!x; el.innerHTML=x?cpHTML(x,r):'';
+  });
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button[data-com]'); if(!b) return;
+  let q={};try{q=JSON.parse(b.dataset.com);}catch(err){}
+  show('com'); $('c-o').value=q.o||''; $('c-d').value=q.d||''; $('c-c').value=''; comRender();
+  track('competencia',{o:q.o,d:q.d});
+});
+/* Pestaña Competencia */
+let comListo=false;
+function comInit(){
+  if(comListo) return; comListo=true;
+  const opts=a=>[...new Set(a)].filter(Boolean).sort((x,y)=>x.localeCompare(y,'es')).map(x=>`<option value="${esc(x)}">`).join('');
+  $('c-ol').innerHTML=opts(COMP.pl.map(p=>p.p).concat(COMP.pl.map(p=>p.on)));
+  $('c-dl').innerHTML=opts(Object.values(COMP.dest));
+  $('c-c').innerHTML='<option value="">Cementera: todas</option>'+[...new Set(COMP.pl.map(p=>p.c))].sort().map(c=>`<option>${esc(c)}</option>`).join('');
+  $('comNote').textContent=`${COMP.pl.length} plantas · ${[...new Set(COMP.pl.map(p=>p.c))].length} cementeras · hasta ${mesTxt(COMP.mes)}`;
+  $('comGen').textContent=COMP.gen?new Date(COMP.gen).toLocaleString('es-CO',{dateStyle:'medium',timeStyle:'short'}):'—';
+  ['c-o','c-d'].forEach(id=>$(id).oninput=comRender);
+  ['c-c','c-p'].forEach(id=>$(id).onchange=comRender);
+}
+function comFiltrar(){
+  const o=norm($('c-o').value), d=norm($('c-d').value), c=$('c-c').value, n=+$('c-p').value;
+  const desde=n?mesAtras(COMP.mes,n-1):'000000';
+  return COMP.filas.filter(f=>f.mes>=desde&&(!c||f.pl.c===c)&&(!o||norm(f.pl.p).includes(o)||norm(f.pl.on).includes(o))&&(!d||norm(COMP.dest[f.d]||'').includes(d)));
+}
+function comRender(){
+  if(!COMP){$('comBody').innerHTML='<p class="note">Los fletes de la competencia aún no están publicados.</p>';return;}
+  const fs=comFiltrar();
+  if(!fs.length){$('comKpis').innerHTML='';$('comLine').innerHTML='';$('comBars').innerHTML='';$('comTab').innerHTML='<tr><td colspan="6">No hay fletes con esos filtros.</td></tr>';$('comInfo').textContent='';return;}
+  // Por cementera
+  const porC=new Map(); fs.forEach(f=>{(porC.get(f.pl.c)||porC.set(f.pl.c,[]).get(f.pl.c)).push(f);});
+  const ces=[...porC.entries()].map(([c,l])=>({c,l,t:l.reduce((a,f)=>a+f.t,0)})).sort((a,b)=>b.t-a.t);
+  const tTot=ces.reduce((a,x)=>a+x.t,0), ult=fs.reduce((a,f)=>f.mes>a?f.mes:a,'');
+  $('comKpis').innerHTML=[
+    ['Flete ponderado',fmt.format(Math.round(ponderado(fs)))+' / t','en el periodo'],
+    ['Flete último mes',fmt.format(Math.round(ponderado(fs.filter(f=>f.mes===ult))))+' / t',mesTxt(ult)],
+    ['Toneladas',nf.format(Math.round(tTot)),'en el periodo'],
+    ['Cementeras',ces.length,`${new Set(fs.map(f=>f.pl.p)).size} plantas`]
+  ].map(k=>`<div class="kpi"><span>${k[0]}</span><b>${esc(String(k[1]))}</b><small>${esc(k[2])}</small></div>`).join('');
+  // Evolución mensual del flete ponderado por cementera (las 6 con más toneladas)
+  const ss=ces.slice(0,6).map((x,i)=>{
+    const pm=new Map(); x.l.forEach(f=>{(pm.get(f.mes)||pm.set(f.mes,[]).get(f.mes)).push(f);});
+    return {n:x.c,c:PALETA[i],p:[...pm.entries()].map(([m,l])=>[m,Math.round(ponderado(l)),1])};
+  });
+  $('comLine').innerHTML=lineChart(ss)+`<div class="ch-leg">${ss.map(s=>`<span><i style="background:${s.c}"></i>${esc(s.n)}</span>`).join('')}</div>`;
+  // Participación en toneladas y flete del periodo
+  const mx=Math.max(...ces.map(x=>x.t));
+  $('comBars').innerHTML=ces.slice(0,10).map((x,i)=>`<div class="cb"><span title="${esc(x.c)}">${esc(x.c)}</span><i style="width:${x.t/mx*100}%;background:${PALETA[Math.min(i,6)]}"></i><b>${nf.format(Math.round(x.t/tTot*1000)/10)} %</b><em>${fmt.format(Math.round(ponderado(x.l)))}</em></div>`).join('');
+  // Detalle planta → destino
+  const g=new Map(); fs.forEach(f=>{const k=f.pl.p+'|'+f.d;(g.get(k)||g.set(k,[]).get(k)).push(f);});
+  const det=[...g.values()].map(l=>{
+    const ms=[...new Set(l.map(f=>f.mes))].sort(), u=ms[ms.length-1], a=ms[ms.length-2];
+    const fu=ponderado(l.filter(f=>f.mes===u)), fa=a?ponderado(l.filter(f=>f.mes===a)):null;
+    return {c:l[0].pl.c,p:l[0].pl.p,d:COMP.dest[l[0].d]||l[0].d,u,fu,v:fa?fu/fa-1:null,t:l.reduce((s,f)=>s+f.t,0)};
+  }).sort((a,b)=>b.t-a.t);
+  $('comTab').innerHTML=det.slice(0,100).map(x=>`<tr><td>${esc(x.c)}</td><td>${esc(x.p)}</td><td>${esc(x.d)}</td><td class="r num">${fmt.format(Math.round(x.fu))}<div class="note">${esc(mesTxt(x.u))}</div></td><td class="r">${x.v==null?'—':`<b class="${x.v>0?'up':x.v<0?'down':''}">${x.v>0?'▲':x.v<0?'▼':''} ${pct1(Math.abs(x.v))}</b>`}</td><td class="r num">${nf.format(Math.round(x.t))}</td></tr>`).join('');
+  $('comInfo').textContent=`${nf.format(det.length)} corredores planta → destino${det.length>100?' · mostrando los 100 con más toneladas':''}.`;
+}
+
 /* ------------------------- Navegación ------------------------- */
 function show(v){
   if(!CAN[PROF].includes(v)) v=CAN[PROF][0];
   const view=v==='log'||v==='gen'?'chat':v;
-  ['chat','mer','tab','bi','usr'].forEach(x=>$('v-'+x).hidden=x!==view);
+  ['chat','mer','com','tab','bi','usr'].forEach(x=>$('v-'+x).hidden=x!==view);
   VIEWS.forEach(x=>$('t-'+x).setAttribute('aria-selected',x===v));
   if(view==='chat'&&v!==MOD) setMod(v);
   if(v==='tab') renderTab();
   if(v==='mer') merRender();
+  if(v==='com') comRender();
   if(v==='bi') (EV?biRender():biLoad());
   if(v==='usr') usrLoad();
 }
@@ -862,9 +1046,9 @@ function start(){
   $('login').hidden=true;$('app').hidden=false;
   $('whoName').innerHTML=`${esc(NAME)} <span class="pill">${esc(PROF)}</span>`;
   VIEWS.forEach(x=>$('t-'+x).hidden=!CAN[PROF].includes(x));
-  $('t-mer').hidden=true;            // aparece solo si las tarifas de mercado están publicadas
+  $('t-mer').hidden=true;$('t-com').hidden=true;   // aparecen solo si Databricks ya publicó esos datos
   build();initTab();MOD='';show(CAN[PROF][0]);
-  loadMercado();
+  loadMercado();loadCompetencia();
 }
 
 init();
