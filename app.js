@@ -145,6 +145,7 @@ async function startSession(ev){
   $('boot').hidden=false;$('boot').textContent='Abriendo tarifas…';$('loginForm').hidden=true;
   const yo=await (await api('/api/yo')).json();
   USER=yo.email||'(sin correo)'; NAME=yo.nombre||USER; PROF=CAN[yo.perfil]?yo.perfil:'Consulta';
+  permisoVoz(yo.voz===true);
   await loadData();
   track(ev,{r:ev==='ingreso'?'Correo + código':'Sesión recordada'});
   start();
@@ -163,7 +164,10 @@ let ALL=[], MOD='log', RES=[];   // RES: tarifas mostradas en el último resulta
 // Ruta SICETAC: columna SICETAC = SI y valor SICETAC (VALOR_TON) mayor que cero
 const sicOk=r=>/^S/i.test(r.sic||'');
 const sicVal=r=>r.st>0?fmt.format(r.st):'<span style="font-size:13px;font-weight:600">Sin valor registrado</span>';
-const difSic=r=>{if(!(r.fl>0&&r.st>0))return '';const p=(r.fl/r.st-1)*100;return `<small>El flete está ${Math.abs(p)<0.05?'igual al':nf.format(Math.abs(Math.round(p*10)/10))+' % '+(p>0?'por encima del':'por debajo del')} SICETAC</small>`;};
+// Las comparaciones (SICETAC, mercado, competencia) se hacen con el pago al transportador; si no viene, con el flete
+const baseCmp=r=>r.ft>0?{v:r.ft,txt:'El pago al transportador está',col:'Pago transp. vs.'}:{v:r.fl,txt:'El flete está',col:'Esta tarifa vs.'};
+const difTxt=p=>Math.abs(p)<0.05?'igual al':nf.format(Math.abs(Math.round(p*10)/10))+' % '+(p>0?'por encima del':'por debajo del');
+const difSic=r=>{if(!(r.fl>0&&r.st>0))return '';const b=baseCmp(r),p=(b.v/r.st-1)*100;return `<small>${b.txt} ${difTxt(p)} SICETAC</small>`;};
 const OPS={'Producto terminado':'Venta','Producto terminado · PF':'Venta · PF','Producto terminado · OL':'Venta · OL','Materia prima':'Compra materia prima'};
 const ton=(a,b)=>a==null&&b==null?'—':b==null||b>=1000?`${nf.format(a??0)} toneladas o más`:`${nf.format(a??0)} – ${nf.format(b)} toneladas`;
 let DN={}, NC={};      // código DANE → nombre · nombre de sede/cliente → código DANE (para filas sin código)
@@ -470,9 +474,12 @@ function escuchar(){
   try{rec.start();estadoMic(true,'Escuchando… diga, por ejemplo: de Planta Rioclaro a Medellín');}catch(e){estadoMic(false);}
 }
 function marcarSonido(){const b=$('vozTgl');b.setAttribute('aria-pressed',VOZ.sonido);b.textContent=VOZ.sonido?'Respuesta en voz: sí':'Respuesta en voz: no';}
-$('mic').hidden=!SR;
+// Solo las personas habilitadas en el Worker (ASISTENTE_CORREOS) ven el micrófono
+function permisoVoz(ok){
+  $('mic').hidden=!(ok&&(window.SpeechRecognition||window.webkitSpeechRecognition));
+  $('vozTgl').hidden=!(ok&&window.speechSynthesis);
+}
 $('mic').onclick=escuchar;
-$('vozTgl').hidden=!window.speechSynthesis;
 $('vozTgl').onclick=()=>{VOZ.sonido=!VOZ.sonido;store.set(localStorage,'cf_voz',VOZ.sonido?'1':'0');if(!VOZ.sonido&&window.speechSynthesis)speechSynthesis.cancel();marcarSonido();};
 marcarSonido();
 
@@ -894,8 +901,8 @@ function mkHTML(t,r){
   const v=t.VAR_VS_ANTERIOR, ant=t.MESES_ANTIGUEDAD>0?` · <span class="badge">tarifa de hace ${t.MESES_ANTIGUEDAD} ${t.MESES_ANTIGUEDAD===1?'mes':'meses'}</span>`:'';
   let cmp='';
   if(r&&r.fl>0&&/tonelada/i.test(D.unidad||'')){
-    const p=(r.fl/t.TARIFA_TON-1)*100;
-    cmp=`<div class="mk-row">Esta tarifa está <b class="${p>0.05?'up':p<-0.05?'down':''}">${Math.abs(p)<0.05?'igual al':nf.format(Math.abs(Math.round(p*10)/10))+' % '+(p>0?'por encima del':'por debajo del')}</b> mercado.</div>`;
+    const b=baseCmp(r),p=(b.v/t.TARIFA_TON-1)*100;
+    cmp=`<div class="mk-row">${b.txt} <b class="${p>0.05?'up':p<-0.05?'down':''}">${difTxt(p)}</b> mercado.</div>`;
   }
   const bar=t.PCT_PROPIA!=null&&t.PCT_TERCERO!=null?`<div class="flota" title="% de toneladas en ${esc(mesTxt(t.MES_TARIFA))}"><i class="p" style="width:${t.PCT_PROPIA*100}%"></i><i class="t" style="width:${t.PCT_TERCERO*100}%"></i></div><div class="flota-l"><span>Flota propia ${pct1(t.PCT_PROPIA)}</span><span>Tercerizada ${pct1(t.PCT_TERCERO)}</span></div>`:'';
   return head+`<div class="mk-v num">${fmt.format(t.TARIFA_TON)} <small>/ t</small></div>
@@ -1017,13 +1024,13 @@ function competenciaDe(r){
 }
 function cpHTML(x,r){
   const rows=x.items.slice(0,6).map(i=>{
-    const p=r&&r.fl>0&&i.f?(r.fl/i.f-1)*100:null;
+    const p=r&&r.fl>0&&i.f?(baseCmp(r).v/i.f-1)*100:null;
     return `<tr><td><b>${esc(i.c)}</b><div class="note">${esc(i.p)}${i.m&&i.m.tipo==='cerca'?' · a '+nf.format(Math.round(i.m.km*10)/10)+' km':i.m&&i.m.tipo==='municipio'?' · mismo municipio':''}</div></td>
       <td class="r num">${i.f?fmt.format(Math.round(i.f)):'—'}<div class="note">${esc(mesTxt(i.ult))}</div></td>
       <td class="r num">${i.f12?fmt.format(Math.round(i.f12)):'—'}</td>
       <td class="r">${p==null?'—':`<b class="${p>0.05?'up':p<-0.05?'down':''}">${p>0?'+':''}${nf.format(Math.round(p*10)/10)} %</b>`}</td></tr>`;}).join('');
   return `<div class="mk-h"><span>Competencia hacia ${esc(x.dn||'este destino')} · plantas cercanas al origen</span></div>
-    <div class="tbl cp-tbl"><table><thead><tr><th>Cementera · planta</th><th class="r">Último flete</th><th class="r">Prom. 12 m</th><th class="r">Esta tarifa vs.</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="tbl cp-tbl"><table><thead><tr><th>Cementera · planta</th><th class="r">Último flete</th><th class="r">Prom. 12 m</th><th class="r">${r&&r.fl>0?baseCmp(r).col:'Esta tarifa vs.'}</th></tr></thead><tbody>${rows}</tbody></table></div>
     <button type="button" class="lnk" data-com="${esc(JSON.stringify({o:'',d:x.dn}))}">Ver todas las cementeras hacia ${esc(x.dn||'este destino')}</button>`;
 }
 function fillCompetencia(){

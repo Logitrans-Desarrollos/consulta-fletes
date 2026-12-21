@@ -41,6 +41,7 @@
      BOOTSTRAP_ADMIN_EMAIL     solo para crear el primer administrador; bórrela después (texto, opcional)
      ANTHROPIC_API_KEY         clave de la API de Claude para el asistente (SECRET, opcional)
      ASISTENTE_LIMITE_DIA      consultas a Claude por persona en 24 h (texto, opcional; 150 por defecto)
+     ASISTENTE_CORREOS         correos con búsqueda por voz, separados por coma (texto; vacío = nadie)
    Enlace (Bindings):
      DB               base de datos D1 con worker/schema.sql
    ===================================================================== */
@@ -85,7 +86,7 @@ export default {
 
       switch (route) {
         case 'GET /api/yo':
-          return json({ nombre: user.name, email: user.email, perfil: user.perfil, permisos: [...user.perms] }, 200, allowed);
+          return json({ nombre: user.name, email: user.email, perfil: user.perfil, permisos: [...user.perms], voz: vozPermitida(env, user) }, 200, allowed);
         case 'GET /api/fletes':
           return await entregar(env, 'fletes', allowed);
         case 'GET /api/mercado':                 // tarifas de mercado RNDC (204 si aún no se publican)
@@ -344,7 +345,14 @@ async function sha256hex(txt) {
   return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 }
 
+// Búsqueda por voz solo para los correos de ASISTENTE_CORREOS (la página además oculta el micrófono)
+function vozPermitida(env, user) {
+  const lista = String(env.ASISTENTE_CORREOS || '').toLowerCase().split(/[\s,;]+/).filter(Boolean);
+  return !!user.email && lista.includes(user.email.toLowerCase());
+}
+
 async function asistente(req, env, user, allowed) {
+  if (!vozPermitida(env, user)) throw new HttpError(403, 'La búsqueda por voz no está habilitada para su usuario.');
   const len = Number(req.headers.get('Content-Length') || 0);
   if (len > 600_000) throw new HttpError(413, 'Solicitud demasiado grande.');
   let body;
