@@ -96,6 +96,10 @@ main{flex:1;width:100%;max-width:1180px;margin:0 auto;padding-inline:16px;paddin
 .composer{border-top:1px solid var(--line);padding:14px 16px;display:grid;gap:10px}
 .composer .row{display:flex;gap:8px}
 .composer .row .inp{flex:1;min-width:0}
+.btn.mic{padding:10px 14px;display:inline-flex;align-items:center;justify-content:center}
+.btn.mic.on{background:#c62828;color:#fff;animation:micPulse 1.2s ease-in-out infinite}
+@keyframes micPulse{0%,100%{box-shadow:0 0 0 0 rgba(198,40,40,.45)}50%{box-shadow:0 0 0 8px rgba(198,40,40,0)}}
+@media (prefers-reduced-motion:reduce){.btn.mic.on{animation:none}}
 .chips{display:flex;flex-wrap:wrap;gap:6px;max-height:168px;overflow-y:auto}
 .chip{border:1.5px solid var(--line);background:var(--chip);border-radius:999px;padding:5px 12px;font-size:13px;cursor:pointer;display:inline-flex;gap:6px;align-items:baseline}
 .chip:hover{background:var(--chip-hover);border-color:var(--rail)}
@@ -389,7 +393,7 @@ body.map-open{overflow:hidden}
           <div class="log" id="clog" aria-live="polite"></div>
           <div class="composer">
             <div class="chips" id="chips"></div>
-            <form class="row" id="cform"><input class="inp" id="cin" placeholder="Escriba para filtrar las opciones…" autocomplete="off"><button class="btn" type="submit">Enviar</button></form>
+            <form class="row" id="cform"><input class="inp" id="cin" placeholder="Escriba para filtrar las opciones…" autocomplete="off"><button class="btn mic" type="button" id="mic" aria-label="Consultar por voz" aria-pressed="false" title="Consultar por voz" hidden><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.93V21h2v-3.07A7 7 0 0 0 19 11h-2z"/></svg></button><button class="btn" type="submit">Enviar</button></form>
           </div>
         </div>
         <div class="side">
@@ -398,6 +402,7 @@ body.map-open{overflow:hidden}
             <div style="display:flex;flex-wrap:wrap;gap:6px">
               <button class="chip" id="restart" type="button">Nueva consulta</button>
               <button class="chip" id="swap" type="button">Invertir ruta</button>
+              <button class="chip" id="vozTgl" type="button" aria-pressed="true" hidden>Respuesta en voz: sí</button>
             </div>
           </div>
         </div>

@@ -219,10 +219,12 @@ function ask(){
   if(step>=STEPS.length) return answer();
   const s=STEPS[step];
   if(!stepOn(s)){Q[s.k]='*';step++;return ask();}
+  if(Q[s.k]!==undefined){if(sub().length){step++;return ask();} delete Q[s.k];}   // ya resuelto (p. ej. por voz)
   opts=uniq(sub(),s.k);
   if(s.opt&&!opts.length){Q[s.k]='*';step++;return ask();}
   if(opts.length===1){Q[s.k]=opts[0][0];say(`<span class="k">${s.label}</span>Solo hay una opción para esta ruta: <b>${esc(opts[0][0])}</b>.`);step++;return ask();}
   say(`${s.ask} <span class="note">(${opts.length} opciones)</span>`);
+  if(VOZ.activa) hablar(preguntaVoz(s));
   $('cin').value='';$('cin').placeholder=`Escriba el ${s.label.toLowerCase()} o elija abajo…`;
   drawChips('');
 }
@@ -297,8 +299,9 @@ function answer(){
   fillMercado();
   fillCompetencia();
   routePanel(rows);
+  if(VOZ.activa){hablar(resumenVoz(rows));VOZ.activa=false;}
 }
-function restart(){if($('rpWrap').classList.contains('full'))$('rpFull').click();$('rp').hidden=true;RES=[];Q={};step=0;$('clog').innerHTML='';say(`Hola, <b>${esc((NAME||USER).split(' ')[0])}</b>. Le ayudo a encontrar el valor del flete. Elija las opciones o escriba para filtrarlas.`);ask();}
+function restart(){VOZ.activa=false;if($('rpWrap').classList.contains('full'))$('rpFull').click();$('rp').hidden=true;RES=[];Q={};step=0;$('clog').innerHTML='';say(`Hola, <b>${esc((NAME||USER).split(' ')[0])}</b>. Le ayudo a encontrar el valor del flete. Elija las opciones o escriba para filtrarlas.`);ask();}
 $('restart').onclick=restart;
 $('swap').onclick=()=>{
   if(!Q.O||!Q.Dd){say('Primero elija origen y destino para poder invertir la ruta.');return;}
@@ -306,6 +309,172 @@ $('swap').onclick=()=>{
   if(!sub().length){say('No hay tarifas para la ruta inversa. Empecemos de nuevo.');Q={};step=0;return ask();}
   step=2;ask();
 };
+
+/* ------------------------- Asistente por voz -------------------------
+   1) La frase se interpreta en el navegador cuando trae nombres exactos (gratis).
+   2) Si no, se busca en la caché del dispositivo (gratis).
+   3) Si no, el Worker la busca en su caché compartida o le pregunta a Claude Haiku.
+   Las tarifas nunca salen del navegador: solo viajan la frase y los nombres válidos. */
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+const VOZ={activa:false, sonido:store.get(localStorage,'cf_voz')!=='0', voz:null, rec:null, oyendo:false};
+const IAK='cf_ia_v1', IAMAX=300;
+const GENERICAS=new Set(['planta','bodega','centro','distribucion','cedi','sede','de','del','la','el','los','las','y','producto','tipo','s','a','sa','sas','ltda','colombia']);
+function normFrase(s){
+  let t=' '+norm(s).replace(/[^a-z0-9 ]+/g,' ').replace(/\s+/g,' ')+' ';
+  const MUL=/ (por favor|cuanto (vale|cuesta|sale)|cual es|dame|dime|quiero|necesito|consultar?|buscar?|busca|muestrame|el|la|los|las|un|una|flete|fletes|tarifa|tarifas|valor|precio|en) /g;
+  for(let i=0,prev='';i<6&&prev!==t;i++){prev=t;t=t.replace(MUL,' ');}
+  t=t.replace(/ desde /g,' de ').replace(/ del /g,' de ').replace(/ (hasta|hacia|para) /g,' a ');
+  t=t.replace(/ desde /g,' de ').replace(/ (hasta|hacia|para) /g,' a ');
+  return t.replace(/\s+/g,' ').trim();
+}
+const SINON={mula:'tractomula',tracto:'tractomula',tractocamion:'tractomula','doble troque':'dobletroque','doble troques':'dobletroque',dobletroques:'dobletroque',sacos:'empacado',bultos:'empacado',ensacado:'empacado'};
+const sinon=t=>{t=' '+t+' ';for(const[k,v]of Object.entries(SINON))t=t.split(' '+k+' ').join(' '+v+' ');return t.trim();};
+// Alias hablables de un nombre: completo, sin la ciudad, sin palabras genéricas
+function aliasDe(nombre){
+  const out=new Set(), add=x=>{[norm(x).replace(/[^a-z0-9 ]+/g,' ').replace(/\s+/g,' ').trim(),normFrase(x)].forEach(y=>{if(y.length>=3) out.add(y);});};
+  const partes=String(nombre).split(' · ');
+  add(nombre);
+  // "CIUDAD · SEDE": la sede sola también vale; la ciudad sola NO (la ciudad es su propia entrada)
+  const sede=partes.length>1?partes.slice(1).join(' '):partes[0];
+  add(sede);
+  const w=norm(sede).replace(/[^a-z0-9 ]+/g,' ').split(' ').filter(x=>x&&!GENERICAS.has(x)); if(w.length) add(w.join(' '));
+  return out;
+}
+let CATV=null;
+function catalogoVoz(){
+  const key=MOD+'|'+(D&&D.act)+'|'+ROWS.length;
+  if(CATV&&CATV.key===key) return CATV;
+  const u=k=>[...new Set(ROWS.map(r=>r[k]).filter(Boolean))];
+  const cat={o:[...new Set([...u('O'),...u('o')])],d:[...new Set([...u('Dd'),...u('d')])],m:u('m'),op:u('op'),ve:u('ve'),tr:MOD==='gen'?u('tr'):[]};
+  const idx={};
+  for(const k in cat){const m=new Map();cat[k].forEach(v=>aliasDe(v).forEach(a=>{(m.get(a)||m.set(a,new Set()).get(a)).add(v);}));idx[k]=m;}
+  CATV={key,cat,idx};
+  return CATV;
+}
+// El alias más largo que aparece como palabras completas en el texto → valores posibles
+function buscarAlias(texto,idx){
+  const t=' '+texto+' '; let mejor=null;
+  idx.forEach((vals,a)=>{if((!mejor||a.length>mejor.a.length)&&t.includes(' '+a+' ')) mejor={a,vals};});
+  return mejor;
+}
+function interpretarLocal(frase){
+  const C=catalogoVoz(), t=sinon(frase);
+  let mo=/(?:^| )de (.+?) a (.+)$/.exec(t)||/^(.+?) a (.+)$/.exec(t);
+  if(!mo) return null;
+  const o=buscarAlias(mo[1],C.idx.o), d=buscarAlias(mo[2],C.idx.d);
+  if(!o||!d||o.vals.size!==1||d.vals.size!==1) return null;
+  const f={origen:[...o.vals][0],destino:[...d.vals][0]};
+  const resto=' '+t+' ';
+  for(const [campo,k] of [['producto','m'],['operacion','op'],['vehiculo','ve'],['operador','tr']]){
+    const x=buscarAlias(resto,C.idx[k]); if(x&&x.vals.size===1) f[campo]=[...x.vals][0];
+  }
+  return f;
+}
+// Filtros (nombres del catálogo) → selección de la consulta (Q)
+function lugarAQ(v,k,ck){
+  const ops=uniq(ROWS,k).map(o=>o[0]);
+  if(ops.includes(v)) return v;
+  const enC=ops.filter(o=>inCity(o,v)); if(!enC.length) return null;
+  return enC.length===1?enC[0]:'@'+v;
+}
+function aplicarFiltros(f,texto,via){
+  VOZ.activa=true;
+  if(step>=STEPS.length||step>0||Object.keys(Q).length){Q={};step=0;}
+  const notas=[];
+  const o=f.origen&&lugarAQ(f.origen,'O','o'), d=f.destino&&lugarAQ(f.destino,'Dd','d');
+  if(o) Q.O=o; if(d) Q.Dd=d;
+  if(Q.O&&Q.Dd&&!sub().length){notas.push(`No hay tarifas de ${lbl(Q.O)} a ${lbl(Q.Dd)}.`);delete Q.Dd;}
+  for(const [campo,k,nom] of [['producto','m','producto'],['operacion','op','operación'],['vehiculo','ve','vehículo'],['operador','tr','operador']]){
+    if(!f[campo]||!Q.O||!Q.Dd||(k==='tr'&&MOD!=='gen')) continue;
+    Q[k]=f[campo]; if(!sub().length){notas.push(`No hay ${nom} ${f[campo]} para esa ruta; le muestro las opciones.`);delete Q[k];}
+  }
+  step=0;
+  const ent=STEPS.filter(s=>Q[s.k]!==undefined).map(s=>`<b>${esc(s.label)}:</b> ${esc(lbl(Q[s.k]))}`).join(' · ');
+  say(ent?`Entendí ${ent}`:'No logré identificar el origen y el destino.');
+  notas.forEach(n=>say(esc(n)));
+  if(!Q.O&&f.aclaracion) say(esc(f.aclaracion));
+  track('asistente',{via,q:texto.slice(0,120),o:Q.O?lbl(Q.O):'',d:Q.Dd?lbl(Q.Dd):''});
+  ask();
+}
+const iaCache=()=>jget(IAK)||{};
+function iaGuardar(k,f){const c=iaCache();c[k]=f;const ks=Object.keys(c);if(ks.length>IAMAX)ks.slice(0,ks.length-IAMAX).forEach(x=>delete c[x]);jset(IAK,c);}
+async function procesarFrase(texto){
+  texto=String(texto||'').trim(); if(!texto) return;
+  const frase=normFrase(texto);
+  // En medio de una consulta, una respuesta corta ("empacado", "tractomula") contesta el paso actual
+  if(step>0&&step<STEPS.length&&!/(^| )a /.test(frase)){VOZ.activa=true;$('cin').value=sinon(frase)||texto;$('cform').requestSubmit();return;}
+  if(step>=STEPS.length||step>0) restart();
+  say(`<span class="k">Dijo</span>“${esc(texto)}”`,'u');
+  const C=catalogoVoz(), clave=frase+'|'+C.key;
+  const loc=interpretarLocal(frase); if(loc) return aplicarFiltros(loc,texto,'local');
+  const c=iaCache()[clave]; if(c) return aplicarFiltros(c,texto,'cache');
+  const espera=say('<span class="note">Interpretando la frase…</span>');
+  try{
+    const r=await api('/api/asistente',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({texto,catalogo:C.cat})});
+    const j=await r.json(); espera.remove();
+    if(j.filtros&&(j.filtros.origen||j.filtros.destino)) iaGuardar(clave,j.filtros);
+    aplicarFiltros(j.filtros||{},texto,j.via||'ia');
+  }catch(e){
+    espera.remove();
+    VOZ.activa=true;
+    say(e.status===503&&/configurado/.test(e.message)
+      ?'No reconocí la ruta. Diga, por ejemplo, <b>“de Planta Rioclaro a Medellín”</b>, o elija las opciones.'
+      :esc(e.message||'No pude interpretar la frase.')+' Puede elegir las opciones.');
+    ask();
+  }
+}
+// ---- Voz de respuesta: la más natural que tenga el dispositivo ----
+function elegirVoz(){
+  const vs=(window.speechSynthesis&&speechSynthesis.getVoices())||[];
+  let best=null,bs=-1;
+  vs.forEach(v=>{if(!/^es/i.test(v.lang))return;let p=0;const l=v.lang.toLowerCase().replace('_','-');
+    p+=l==='es-co'?30:/es-(mx|us|419)/.test(l)?20:10;
+    if(/natural|online|neural|premium|enhanced/i.test(v.name))p+=40; if(/google/i.test(v.name))p+=15; if(!v.localService)p+=5;
+    if(p>bs){bs=p;best=v;}});
+  VOZ.voz=best;
+}
+if(window.speechSynthesis){elegirVoz();speechSynthesis.addEventListener('voiceschanged',elegirVoz);}
+function hablar(txt){
+  if(!VOZ.sonido||!window.speechSynthesis||!txt) return;
+  speechSynthesis.cancel();
+  const u=new SpeechSynthesisUtterance(txt);
+  if(VOZ.voz){u.voice=VOZ.voz;u.lang=VOZ.voz.lang;}else u.lang='es-CO';
+  u.rate=1.02;
+  speechSynthesis.speak(u);
+}
+const pesos=n=>nf.format(Math.round(n||0))+' pesos';
+const sinCiudad=v=>{v=lbl(v);return v.includes(' · ')?v.split(' · ').slice(1).join(' '):v;};
+function preguntaVoz(s){
+  const base={O:'¿Desde dónde sale la carga?',Dd:'¿A dónde va?',m:'¿Qué tipo de producto?',op:'¿Qué tipo de operación?',ve:'¿Qué tipo de vehículo?',tr:'¿De qué operador?'}[s.k]||s.ask;
+  return opts.length&&opts.length<=4?`${base} Puede ser: ${opts.map(o=>o[0].toLowerCase()).join(', ')}.`:base;
+}
+function resumenVoz(rows){
+  if(!rows.length) return 'No encontré tarifas para esa consulta.';
+  const r=rows[0], ruta=`de ${sinCiudad(Q.O)} a ${sinCiudad(Q.Dd)}`.toLowerCase();
+  const u=String(D.unidad||'').toLowerCase().includes('ton')||!D.unidad?' por tonelada':'';
+  if(rows.length===1) return `Encontré una tarifa ${ruta}: ${String(r.ve).toLowerCase()}, ${pesos(r.fl)}${u}.`;
+  return `Encontré ${rows.length} tarifas ${ruta}. La más baja es ${String(r.ve).toLowerCase()}, ${pesos(r.fl)}${u}; la más alta, ${pesos(rows[rows.length-1].fl)}.`;
+}
+// ---- Micrófono ----
+function estadoMic(on,msg){VOZ.oyendo=on;const b=$('mic');b.classList.toggle('on',on);b.setAttribute('aria-pressed',on);b.title=on?'Escuchando… toque para detener':'Consultar por voz';if(msg!==undefined)$('cin').placeholder=msg;}
+function escuchar(){
+  if(!SR) return;
+  if(VOZ.oyendo&&VOZ.rec){VOZ.rec.stop();return;}
+  if(window.speechSynthesis) speechSynthesis.cancel();
+  const rec=new SR(); VOZ.rec=rec;
+  rec.lang='es-CO'; rec.interimResults=true; rec.maxAlternatives=1; rec.continuous=false;
+  let final='';
+  rec.onresult=e=>{let tmp='';for(let i=e.resultIndex;i<e.results.length;i++){const t=e.results[i][0].transcript;if(e.results[i].isFinal)final+=t;else tmp+=t;}$('cin').value=(final+tmp).trim();};
+  rec.onerror=e=>{const m={'not-allowed':'Permita el uso del micrófono para consultar por voz.','service-not-allowed':'Permita el uso del micrófono para consultar por voz.','no-speech':'No le escuché. Toque el micrófono e intente de nuevo.','network':'El reconocimiento de voz necesita conexión a internet.','audio-capture':'No encuentro un micrófono en este equipo.'}[e.error];if(m)say(m);};
+  rec.onend=()=>{estadoMic(false,'Escriba o toque el micrófono…');const t=final.trim();$('cin').value='';if(t)procesarFrase(t);};
+  try{rec.start();estadoMic(true,'Escuchando… diga, por ejemplo: de Planta Rioclaro a Medellín');}catch(e){estadoMic(false);}
+}
+function marcarSonido(){const b=$('vozTgl');b.setAttribute('aria-pressed',VOZ.sonido);b.textContent=VOZ.sonido?'Respuesta en voz: sí':'Respuesta en voz: no';}
+$('mic').hidden=!SR;
+$('mic').onclick=escuchar;
+$('vozTgl').hidden=!window.speechSynthesis;
+$('vozTgl').onclick=()=>{VOZ.sonido=!VOZ.sonido;store.set(localStorage,'cf_voz',VOZ.sonido?'1':'0');if(!VOZ.sonido&&window.speechSynthesis)speechSynthesis.cancel();marcarSonido();};
+marcarSonido();
 
 /* ------------------------- Tabla de tarifas ------------------------- */
 const COLS=[['op','Tipo de operación'],['o','Ciudad origen'],['co','Origen'],['d','Ciudad destino'],['cl','Cliente / sucursal'],['m','Tipo de producto'],['ve','Tipo de vehículo'],['ton','Tonelaje'],['sc','SICETAC'],['km','Km',1],['fl','Flete',1,1],['stv','Flete SICETAC',1,1],['ft','Pago transportador',1,1],['pi','% Interm.',1],['vi','Intermediación',1,1],['tr','Operador'],['vh','Vigente hasta'],['ob','Observaciones']];

@@ -20,6 +20,12 @@
       Action compartida niega el ingreso solo a fletes) y "Eliminar" quita los
       roles de fletes si la persona tiene acceso a otra página.
 
+   5. Asistente por voz (POST /api/asistente): convierte una frase como
+      "de Rioclaro a Medellín en tractomula" en los filtros de la consulta.
+      Solo recibe la frase y la lista de nombres válidos (nunca las tarifas),
+      reutiliza respuestas guardadas en D1 y, si no hay, pregunta a Claude
+      Haiku. La clave de Claude vive solo aquí. Límite diario por persona.
+
    Variables (Settings → Variables and Secrets):
      AUTH0_DOMAIN     ej. logitrans-fletes.us.auth0.com           (texto)
      AUTH0_AUDIENCE   ej. https://api.consulta-fletes              (texto)
@@ -33,14 +39,16 @@
      AUTH0_MGMT_CLIENT_SECRET  Client Secret de esa app                 (SECRET)
      ROLE_CONSULTA / ROLE_PROFESIONAL / ROLE_ADMIN  ids de rol (rol_…)  (texto)
      BOOTSTRAP_ADMIN_EMAIL     solo para crear el primer administrador; bórrela después (texto, opcional)
+     ANTHROPIC_API_KEY         clave de la API de Claude para el asistente (SECRET, opcional)
+     ASISTENTE_LIMITE_DIA      consultas a Claude por persona en 24 h (texto, opcional; 150 por defecto)
    Enlace (Bindings):
      DB               base de datos D1 con worker/schema.sql
    ===================================================================== */
 
 const PERM = { fletes: 'read:fletes', bi: 'read:indicadores', admin: 'admin:usuarios' };
-const EVENTOS = new Set(['ingreso', 'reingreso', 'consulta', 'sin_resultado', 'salida', 'mercado', 'competencia']);
+const EVENTOS = new Set(['ingreso', 'reingreso', 'consulta', 'sin_resultado', 'salida', 'mercado', 'competencia', 'asistente']);
 // Campos que el navegador puede mandar en un evento (todo lo demás se descarta)
-const CAMPOS = { dev: 20, mod: 20, o: 160, d: 160, m: 80, op: 80, ve: 80, opr: 120, s: 40, q: 120, r: 60, fmin: 0, fmax: 0, gp: 40, cf: 10 };
+const CAMPOS = { dev: 20, mod: 20, o: 160, d: 160, m: 80, op: 80, ve: 80, opr: 120, s: 40, q: 120, r: 60, fmin: 0, fmax: 0, gp: 40, cf: 10, via: 10 };
 const DATA_TTL_MS = 120_000;   // cuánto tiempo se reutilizan los archivos descifrados en memoria
 const JWKS_TTL_MS = 3_600_000;
 
@@ -86,6 +94,8 @@ export default {
           return await entregar(env, 'mercadoSeries', allowed);
         case 'GET /api/competencia':             // fletes de la competencia por cementera (204 si aún no se publican)
           return await entregar(env, 'competencia', allowed);
+        case 'POST /api/asistente':
+          return await asistente(req, env, user, allowed);
         case 'POST /api/eventos':
           return await guardarEvento(req, env, user, allowed);
         case 'GET /api/eventos':
@@ -294,6 +304,131 @@ async function guardarEvento(req, env, user, allowed) {
     .bind(new Date().toISOString(), body.e, user.sub, user.email, user.name, user.perfil, JSON.stringify(limpiar(body.d)))
     .run();
   return json({ ok: true }, 200, allowed);
+}
+
+/* ------------------------- Asistente por voz (Claude Haiku) ------------------------- */
+const MODELO_ASISTENTE = 'claude-haiku-5-5';
+const LIMITE_DIA_DEF = 150;
+const CAMPOS_CAT = { o: 'ORIGENES', d: 'DESTINOS', m: 'PRODUCTOS', op: 'OPERACIONES', ve: 'VEHICULOS', tr: 'OPERADORES' };
+const CAMPOS_INT = { origen: 'o', destino: 'd', producto: 'm', operacion: 'op', vehiculo: 've', operador: 'tr' };
+const INSTRUCCIONES = [
+  'Eres el asistente de una página de consulta de fletes de transporte de carga en Colombia.',
+  'Recibes una frase dictada por voz (puede traer errores de transcripción) y devuelves los filtros de la consulta.',
+  'Reglas:',
+  '- Usa SOLO valores copiados exactamente de las listas del catálogo; si un dato no se menciona o no lo encuentras con seguridad, devuelve null.',
+  '- ORIGENES y DESTINOS traen ciudades (ej. MEDELLIN) y sedes con su ciudad (ej. JERUSALEN · PLANTA RIOCLARO). Si la persona nombra una sede o planta, elige la sede; si nombra solo la ciudad, elige la ciudad.',
+  '- "de X a Y", "desde X hasta Y", "X para Y": X es el origen y Y el destino.',
+  '- Corrige transcripciones fonéticas al nombre del catálogo más parecido (ej. "rio claro" = RIOCLARO, "mula" = tractomula, "doble troque" = dobletroque).',
+  '- En "aclaracion" escribe una pregunta corta en español solo si falta el origen o el destino o hay varias opciones muy parecidas; si no, null.',
+].join('\n');
+const ESQUEMA_ASISTENTE = (() => {
+  const t = { anyOf: [{ type: 'string' }, { type: 'null' }] };
+  const props = {}; for (const k of [...Object.keys(CAMPOS_INT), 'aclaracion']) props[k] = t;
+  return { type: 'object', properties: props, required: Object.keys(props), additionalProperties: false };
+})();
+let tablaAsistente = false;
+
+// Misma frase dicha de otra forma → misma clave de caché (sin tildes, sin muletillas, "desde/hasta" → "de/a")
+function normFrase(s) {
+  let t = String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]+/g, ' ');
+  t = ' ' + t.replace(/\s+/g, ' ') + ' ';
+  const MULETILLAS = / (por favor|cuanto (vale|cuesta|sale)|cual es|dame|dime|quiero|necesito|consultar?|buscar?|busca|muestrame|el|la|los|las|un|una|flete|fletes|tarifa|tarifas|valor|precio|en) /g;
+  for (let i = 0, prev = ''; i < 6 && prev !== t; i++) { prev = t; t = t.replace(MULETILLAS, ' '); }
+  t = t.replace(/ desde /g, ' de ').replace(/ del /g, ' de ').replace(/ (hasta|hacia|para) /g, ' a ');
+  t = t.replace(/ desde /g, ' de ').replace(/ (hasta|hacia|para) /g, ' a ');
+  return t.replace(/\s+/g, ' ').trim();
+}
+
+async function sha256hex(txt) {
+  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(txt));
+  return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+
+async function asistente(req, env, user, allowed) {
+  const len = Number(req.headers.get('Content-Length') || 0);
+  if (len > 600_000) throw new HttpError(413, 'Solicitud demasiado grande.');
+  let body;
+  try { body = JSON.parse((await req.text()).slice(0, 600_000)); } catch { throw new HttpError(400, 'JSON inválido.'); }
+  const texto = String(body.texto || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  if (texto.length < 3) throw new HttpError(400, 'Frase vacía.');
+  // Catálogo de nombres válidos: ordenado y sin duplicados para que el prefijo cacheado sea estable
+  const cat = {}, validos = {};
+  let total = 0;
+  for (const k of Object.keys(CAMPOS_CAT)) {
+    const arr = Array.isArray(body.catalogo && body.catalogo[k]) ? body.catalogo[k] : [];
+    const set = new Set(arr.map(v => String(v || '').trim().slice(0, 160)).filter(Boolean));
+    total += set.size;
+    validos[k] = set;
+    cat[k] = [...set].sort();
+  }
+  if (!validos.o.size || !validos.d.size || total > 20_000) throw new HttpError(400, 'Catálogo inválido.');
+  const catalogo = Object.entries(CAMPOS_CAT).map(([k, t]) => `${t}:\n${cat[k].join('\n')}`).join('\n\n');
+  const frase = normFrase(texto);
+  const clave = await sha256hex(frase + '\n' + catalogo);
+
+  if (env.DB) {
+    if (!tablaAsistente) {
+      await env.DB.prepare('CREATE TABLE IF NOT EXISTS asistente_cache (k TEXT PRIMARY KEY, r TEXT NOT NULL, t TEXT NOT NULL)').run();
+      tablaAsistente = true;
+    }
+    const hit = await env.DB.prepare('SELECT r FROM asistente_cache WHERE k = ?1').bind(clave).first();
+    if (hit) return json({ filtros: JSON.parse(hit.r), via: 'cache' }, 200, allowed);
+  }
+  if (!env.ANTHROPIC_API_KEY) throw new HttpError(503, 'El asistente con IA aún no está configurado.');
+
+  if (env.DB) {
+    const limite = parseInt(env.ASISTENTE_LIMITE_DIA || '', 10) || LIMITE_DIA_DEF;
+    const desde = new Date(Date.now() - 864e5).toISOString();
+    const c = await env.DB.prepare("SELECT COUNT(*) AS n FROM eventos WHERE e = 'asistente_ia' AND sub = ?1 AND t >= ?2").bind(user.sub, desde).first();
+    if (c && c.n >= limite) throw new HttpError(429, `Llegó al límite de ${limite} consultas con IA en 24 horas. Puede seguir eligiendo las opciones.`);
+  }
+
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2026-10-21' },
+    body: JSON.stringify({
+      model: MODELO_ASISTENTE,
+      max_tokens: 1024,
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: ESQUEMA_ASISTENTE } },
+      system: [
+        { type: 'text', text: INSTRUCCIONES },
+        { type: 'text', text: 'CATALOGO\n\n' + catalogo, cache_control: { type: 'ephemeral' } },
+      ],
+      messages: [{ role: 'user', content: texto }],
+    }),
+  });
+  if (r.status === 429 || r.status === 529 || r.status >= 500) throw new HttpError(503, 'El asistente está ocupado. Intente de nuevo en un momento.');
+  if (!r.ok) {
+    const e = await r.text().catch(() => '');
+    console.error('Claude', r.status, e.slice(0, 300));
+    throw new HttpError(502, 'El asistente no pudo procesar la frase.');
+  }
+  const m = await r.json();
+  let out = {};
+  if (m.stop_reason !== 'refusal') {
+    const t = (m.content || []).find(b => b.type === 'text');
+    try { out = JSON.parse(t ? t.text : '{}'); } catch { out = {}; }
+  }
+  // Solo se aceptan valores que existan en el catálogo
+  const filtros = {};
+  for (const [campo, k] of Object.entries(CAMPOS_INT)) {
+    const v = typeof out[campo] === 'string' ? out[campo].trim() : '';
+    filtros[campo] = v && validos[k].has(v) ? v : null;
+  }
+  filtros.aclaracion = typeof out.aclaracion === 'string' ? out.aclaracion.slice(0, 200) : null;
+
+  if (env.DB) {
+    const u = m.usage || {};
+    const det = JSON.stringify({ q: texto.slice(0, 120), ti: u.input_tokens || 0, tc: u.cache_read_input_tokens || 0, tw: u.cache_creation_input_tokens || 0, to: u.output_tokens || 0 });
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO eventos (t, e, sub, email, nombre, perfil, datos) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)')
+        .bind(new Date().toISOString(), 'asistente_ia', user.sub, user.email, user.name, user.perfil, det),
+      ...(filtros.origen || filtros.destino
+        ? [env.DB.prepare('INSERT OR REPLACE INTO asistente_cache (k, r, t) VALUES (?1, ?2, ?3)').bind(clave, JSON.stringify(filtros), new Date().toISOString())]
+        : []),
+    ]);
+  }
+  return json({ filtros, via: 'ia' }, 200, allowed);
 }
 
 async function leerEventos(url, env, allowed) {
