@@ -355,6 +355,36 @@ function catalogoVoz(){
   CATV={key,cat,idx};
   return CATV;
 }
+/* Catálogo recortado para Claude: en vez de mandar todos los lugares (~17 mil tokens), solo los ~40 más
+   parecidos a lo que se dijo. Parecido por trozos de 3 letras (trigramas), no "contiene": así "rio claro"
+   encuentra RIOCLARO y "tocansipa" encuentra TOCANCIPA. Se suma la segunda mejor coincidencia para que
+   "medellin cencosud" prefiera MEDELLIN · CENCOSUD sobre los demás clientes de Medellín. */
+const CAT_MAX=40, CAT_MIN=12, VACIAS=new Set(['de','a','y','con','por','que','del','al','desde','hasta','para','hacia','me','mi','lo','le','se','es','sale','salen','va','van','destino','origen']);
+const trig=s=>{const t=' '+s.replace(/ /g,'')+' ',o=new Set();for(let i=0;i<t.length-2;i++)o.add(t.slice(i,i+3));return o;};
+const dice=(a,b)=>{if(!a.size||!b.size)return 0;let n=0;a.forEach(x=>{if(b.has(x))n++;});return 2*n/(a.size+b.size);};
+function piezasDe(v){             // partes comparables de un nombre: cada lado de "·", sus palabras y la parte entera
+  const out=new Set();
+  String(v).split('·').forEach(p=>{const f=normFrase(p),n=norm(p);[f,n].forEach(x=>{if(!x)return;out.add(x);x.split(' ').filter(w=>w.length>=3).forEach(w=>out.add(w));});});
+  return [...out].map(trig);
+}
+function recortarCatalogo(frase,C){
+  const pal=frase.split(' ').filter(w=>w.length>=3&&!VACIAS.has(w));
+  const grams=[];
+  for(let i=0;i<pal.length;i++)for(let k=1;k<=3&&i+k<=pal.length;k++)grams.push(trig(pal.slice(i,i+k).join(' ')));
+  if(!C.piezas){C.piezas={};for(const k in C.cat)C.piezas[k]=C.cat[k].map(v=>({v,p:piezasDe(v)}));}
+  const out={};
+  for(const k in C.cat){
+    const lista=C.piezas[k];
+    if(k!=='o'&&k!=='d'&&lista.length<=150){out[k]=C.cat[k];continue;}   // productos, vehículos…: pocos, van completos
+    const sc=lista.map(x=>{
+      const m=grams.map(g=>Math.max(0,...x.p.map(p=>dice(g,p)))).sort((a,b)=>b-a);
+      return {v:x.v,s:(m[0]||0)+0.3*(m[1]||0)};
+    }).sort((a,b)=>b.s-a.s||a.v.length-b.v.length||a.v.localeCompare(b.v));
+    const buenos=sc.filter(x=>x.s>=0.45);
+    out[k]=(buenos.length>=CAT_MIN?buenos:sc).slice(0,buenos.length>=CAT_MIN?CAT_MAX:CAT_MIN).map(x=>x.v);
+  }
+  return out;
+}
 // El alias más largo que aparece como palabras completas en el texto → valores posibles
 function buscarAlias(texto,idx){
   const t=' '+texto+' '; let mejor=null;
@@ -414,7 +444,7 @@ async function procesarFrase(texto){
   const c=iaCache()[clave]; if(c) return aplicarFiltros(c,texto,'cache');
   const espera=say('<span class="note">Interpretando la frase…</span>');
   try{
-    const r=await api('/api/asistente',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({texto,catalogo:C.cat})});
+    const r=await api('/api/asistente',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({texto,catalogo:recortarCatalogo(frase,C)})});
     const j=await r.json(); espera.remove();
     if(j.filtros&&(j.filtros.origen||j.filtros.destino)) iaGuardar(clave,j.filtros);
     aplicarFiltros(j.filtros||{},texto,j.via||'ia');

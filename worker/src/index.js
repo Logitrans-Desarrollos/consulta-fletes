@@ -320,6 +320,7 @@ const INSTRUCCIONES = [
   '- ORIGENES y DESTINOS traen ciudades (ej. MEDELLIN) y sedes con su ciudad (ej. JERUSALEN · PLANTA RIOCLARO). Si la persona nombra una sede o planta, elige la sede; si nombra solo la ciudad, elige la ciudad.',
   '- "de X a Y", "desde X hasta Y", "X para Y": X es el origen y Y el destino.',
   '- Corrige transcripciones fonéticas al nombre del catálogo más parecido (ej. "rio claro" = RIOCLARO, "mula" = tractomula, "doble troque" = dobletroque).',
+  '- El catálogo trae solo los nombres más parecidos a la frase; si ninguno corresponde a lo dicho, devuelve null en ese campo.',
   '- En "aclaracion" escribe una pregunta corta en español solo si falta el origen o el destino o hay varias opciones muy parecidas; si no, null.',
 ].join('\n');
 const ESQUEMA_ASISTENTE = (() => {
@@ -400,7 +401,7 @@ async function asistente(req, env, user, allowed) {
       output_config: { effort: 'low', format: { type: 'json_schema', schema: ESQUEMA_ASISTENTE } },
       system: [
         { type: 'text', text: INSTRUCCIONES },
-        { type: 'text', text: 'CATALOGO\n\n' + catalogo, cache_control: { type: 'ephemeral' } },
+        { type: 'text', text: 'CATALOGO\n\n' + catalogo },   // recortado por la página: cambia con cada frase, sin caché de prompt
       ],
       messages: [{ role: 'user', content: texto }],
     }),
