@@ -98,6 +98,8 @@ main{flex:1;width:100%;max-width:1180px;margin:0 auto;padding-inline:16px;paddin
 .composer .row .inp{flex:1;min-width:0}
 .btn.mic{padding:10px 14px;display:inline-flex;align-items:center;justify-content:center}
 .btn.mic.on{background:#c62828;color:#fff;animation:micPulse 1.2s ease-in-out infinite}
+.chip.conv{border-color:var(--green);font-weight:700}
+.chip.conv.on{background:#c62828;border-color:#c62828;color:#fff}
 @keyframes micPulse{0%,100%{box-shadow:0 0 0 0 rgba(198,40,40,.45)}50%{box-shadow:0 0 0 8px rgba(198,40,40,0)}}
 @media (prefers-reduced-motion:reduce){.btn.mic.on{animation:none}}
 .chips{display:flex;flex-wrap:wrap;gap:6px;max-height:168px;overflow-y:auto}
@@ -403,6 +405,7 @@ body.map-open{overflow:hidden}
               <button class="chip" id="restart" type="button">Nueva consulta</button>
               <button class="chip" id="swap" type="button">Invertir ruta</button>
               <button class="chip" id="vozTgl" type="button" aria-pressed="true" hidden>Respuesta en voz: sí</button>
+              <button class="chip conv" id="convBtn" type="button" aria-pressed="false" hidden>Conversar por voz</button>
             </div>
           </div>
         </div>

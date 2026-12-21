@@ -25,6 +25,11 @@
       Solo recibe la frase y la lista de nombres válidos (nunca las tarifas),
       reutiliza respuestas guardadas en D1 y, si no hay, pregunta a Claude
       Haiku. La clave de Claude vive solo aquí. Límite diario por persona.
+   6. Modo conversación (POST /api/conversa): charla por voz con Claude Haiku.
+      El Worker fija las instrucciones y la herramienta buscar_tarifas, que
+      ejecuta la PÁGINA (las tarifas se descifran allá): el Worker solo pasa
+      los mensajes. A Claude llegan las pocas tarifas que la persona consulta
+      (no la base completa). Solo para ASISTENTE_CORREOS, con el mismo límite.
 
    Variables (Settings → Variables and Secrets):
      AUTH0_DOMAIN     ej. logitrans-fletes.us.auth0.com           (texto)
@@ -95,6 +100,8 @@ export default {
           return await entregar(env, 'mercadoSeries', allowed);
         case 'GET /api/competencia':             // fletes de la competencia por cementera (204 si aún no se publican)
           return await entregar(env, 'competencia', allowed);
+        case 'POST /api/conversa':
+          return await conversa(req, env, user, allowed);
         case 'POST /api/asistente':
           return await asistente(req, env, user, allowed);
         case 'POST /api/eventos':
@@ -438,6 +445,118 @@ async function asistente(req, env, user, allowed) {
     ]);
   }
   return json({ filtros, via: 'ia' }, 200, allowed);
+}
+
+/* ---------- Modo conversación ---------- */
+const INSTR_CONV = [
+  'Eres el asistente de voz de la página Consulta de Fletes de Logitrans (transporte de carga en Colombia).',
+  'La persona te habla por voz y tu respuesta se lee en voz alta:',
+  '- Responde en español, corto (1 a 3 frases), sin listas, sin viñetas, sin markdown ni emojis.',
+  '- Escribe los valores así: "61.743 pesos por tonelada"; porcentajes con una cifra decimal.',
+  '- Para cualquier tarifa o cifra usa la herramienta buscar_tarifas; nunca inventes valores.',
+  '- Pasa los lugares tal como los dijo la persona; la página busca el nombre más parecido.',
+  '- Si la herramienta devuelve opciones porque el lugar es ambiguo, pregunta cuál de ellas (máximo 3).',
+  '- Recuerda la conversación: en "¿y en dobletroque?" o "¿y hacia Bogotá?" reutiliza los datos anteriores.',
+  '- Las comparaciones frente a SICETAC, mercado RNDC y competencia ya vienen calculadas sobre el pago al transportador: usa esos porcentajes.',
+  '- La herramienta también muestra las tarifas en pantalla; no repitas todos los detalles, resume lo importante y ofrece profundizar.',
+  '- Si preguntan algo que no sea de fletes o tarifas, di en una frase que solo ayudas con fletes.',
+].join('\n');
+const HERRAMIENTAS_CONV = [{
+  name: 'buscar_tarifas',
+  description: 'Busca tarifas de flete vigentes en la página y las muestra en pantalla. Devuelve hasta 6 tarifas con flete, '
+    + 'pago al transportador, SICETAC, mercado RNDC y competencia (con % de diferencia), o las opciones si un lugar es ambiguo. '
+    + 'Origen y destino son obligatorios; el resto filtra si la persona lo pidió.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      origen: { type: 'string', description: 'Ciudad, planta o sede de origen, como la dijo la persona' },
+      destino: { type: 'string', description: 'Ciudad, cliente o sede de destino, como la dijo la persona' },
+      producto: { type: 'string', description: 'Tipo de producto (ej. empacado, granel)' },
+      operacion: { type: 'string', description: 'Tipo de operación (ej. venta, transferencia)' },
+      vehiculo: { type: 'string', description: 'Tipo de vehículo (ej. tractomula, dobletroque)' },
+      operador: { type: 'string', description: 'Empresa transportadora (solo en Fletes Otros OPL)' },
+    },
+    required: ['origen', 'destino'],
+  },
+}];
+const NOMBRES_HERR = new Set(HERRAMIENTAS_CONV.map(h => h.name));
+
+// Revisa y deja pasar solo una conversación bien formada: turnos alternos, empieza y termina en la persona,
+// bloques de texto / tool_use (de nuestra herramienta) / tool_result, con tamaños acotados.
+function validarMensajes(ms) {
+  if (!Array.isArray(ms) || !ms.length || ms.length > 24) throw new HttpError(400, 'Conversación inválida.');
+  const out = [];
+  ms.forEach((m, i) => {
+    const role = i % 2 === 0 ? 'user' : 'assistant';
+    if (!m || m.role !== role) throw new HttpError(400, 'Conversación inválida.');
+    if (typeof m.content === 'string') {
+      const t = m.content.trim().slice(0, 600);
+      if (!t) throw new HttpError(400, 'Mensaje vacío.');
+      out.push({ role, content: t }); return;
+    }
+    if (!Array.isArray(m.content) || !m.content.length || m.content.length > 8) throw new HttpError(400, 'Conversación inválida.');
+    const bloques = m.content.map(b => {
+      if (b && b.type === 'text' && typeof b.text === 'string') return { type: 'text', text: b.text.slice(0, 2000) };
+      if (role === 'assistant' && b && b.type === 'tool_use' && NOMBRES_HERR.has(b.name) && typeof b.id === 'string' && b.input && typeof b.input === 'object')
+        return { type: 'tool_use', id: b.id.slice(0, 100), name: b.name, input: b.input };
+      if (role === 'user' && b && b.type === 'tool_result' && typeof b.tool_use_id === 'string' && typeof b.content === 'string')
+        return { type: 'tool_result', tool_use_id: b.tool_use_id.slice(0, 100), content: b.content.slice(0, 8000) };
+      throw new HttpError(400, 'Conversación inválida.');
+    });
+    out.push({ role, content: bloques });
+  });
+  if (out[out.length - 1].role !== 'user') throw new HttpError(400, 'Conversación inválida.');
+  return out;
+}
+
+async function conversa(req, env, user, allowed) {
+  if (!vozPermitida(env, user)) throw new HttpError(403, 'La búsqueda por voz no está habilitada para su usuario.');
+  const len = Number(req.headers.get('Content-Length') || 0);
+  if (len > 80_000) throw new HttpError(413, 'Conversación demasiado larga.');
+  let body;
+  try { body = JSON.parse((await req.text()).slice(0, 80_000)); } catch { throw new HttpError(400, 'JSON inválido.'); }
+  const mensajes = validarMensajes(body.mensajes);
+  if (!env.ANTHROPIC_API_KEY) throw new HttpError(503, 'El asistente con IA aún no está configurado.');
+  if (env.DB) {
+    const limite = parseInt(env.ASISTENTE_LIMITE_DIA || '', 10) || LIMITE_DIA_DEF;
+    const desde = new Date(Date.now() - 864e5).toISOString();
+    const c = await env.DB.prepare("SELECT COUNT(*) AS n FROM eventos WHERE e = 'asistente_ia' AND sub = ?1 AND t >= ?2").bind(user.sub, desde).first();
+    if (c && c.n >= limite) throw new HttpError(429, `Llegó al límite de ${limite} consultas con IA en 24 horas.`);
+  }
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2026-10-21' },
+    body: JSON.stringify({
+      model: MODELO_ASISTENTE,
+      max_tokens: 600,
+      thinking: { type: 'disabled' },          // respuestas cortas y rápidas; sin bloques de razonamiento que reenviar
+      output_config: { effort: 'low' },
+      tools: HERRAMIENTAS_CONV,
+      // Instrucciones + herramienta no cambian: se guardan en caché mientras dura la charla (turnos < 5 min)
+      system: [{ type: 'text', text: INSTR_CONV, cache_control: { type: 'ephemeral' } }],
+      messages: mensajes,
+    }),
+  });
+  if (r.status === 429 || r.status === 529 || r.status >= 500) throw new HttpError(503, 'El asistente está ocupado. Intente de nuevo en un momento.');
+  if (!r.ok) {
+    const e = await r.text().catch(() => '');
+    console.error('Claude', r.status, e.slice(0, 300));
+    throw new HttpError(502, 'El asistente no pudo procesar la conversación.');
+  }
+  const m = await r.json();
+  const content = m.stop_reason === 'refusal'
+    ? [{ type: 'text', text: 'No puedo ayudar con eso. Pregúnteme por un flete.' }]
+    : (m.content || []).filter(b => b.type === 'text' || (b.type === 'tool_use' && NOMBRES_HERR.has(b.name)))
+        .map(b => b.type === 'text' ? { type: 'text', text: b.text } : { type: 'tool_use', id: b.id, name: b.name, input: b.input });
+  if (env.DB) {
+    const u = m.usage || {}, ult = mensajes[mensajes.length - 1];
+    const q = typeof ult.content === 'string' ? ult.content : '(resultado de búsqueda)';
+    await env.DB.prepare('INSERT INTO eventos (t, e, sub, email, nombre, perfil, datos) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)')
+      .bind(new Date().toISOString(), 'asistente_ia', user.sub, user.email, user.name, user.perfil,
+        JSON.stringify({ q: 'conv: ' + q.slice(0, 110), ti: u.input_tokens || 0, tc: u.cache_read_input_tokens || 0, tw: u.cache_creation_input_tokens || 0, to: u.output_tokens || 0 }))
+      .run();
+  }
+  return json({ content, stop_reason: m.stop_reason || '' }, 200, allowed);
 }
 
 async function leerEventos(url, env, allowed) {

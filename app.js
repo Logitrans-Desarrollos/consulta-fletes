@@ -367,19 +367,23 @@ function piezasDe(v){             // partes comparables de un nombre: cada lado 
   String(v).split('·').forEach(p=>{const f=normFrase(p),n=norm(p);[f,n].forEach(x=>{if(!x)return;out.add(x);x.split(' ').filter(w=>w.length>=3).forEach(w=>out.add(w));});});
   return [...out].map(trig);
 }
-function recortarCatalogo(frase,C){
-  const pal=frase.split(' ').filter(w=>w.length>=3&&!VACIAS.has(w));
-  const grams=[];
+function gramsDe(frase){
+  const pal=frase.split(' ').filter(w=>w.length>=3&&!VACIAS.has(w)), grams=[];
   for(let i=0;i<pal.length;i++)for(let k=1;k<=3&&i+k<=pal.length;k++)grams.push(trig(pal.slice(i,i+k).join(' ')));
-  if(!C.piezas){C.piezas={};for(const k in C.cat)C.piezas[k]=C.cat[k].map(v=>({v,p:piezasDe(v)}));}
-  const out={};
+  return grams;
+}
+// Puntaje de parecido de cada nombre de la lista ({v, p: piezas}) con la frase, de mayor a menor
+const puntuar=(grams,lista)=>lista.map(x=>{
+  const m=grams.map(g=>Math.max(0,...x.p.map(p=>dice(g,p)))).sort((a,b)=>b-a);
+  return {v:x.v,s:(m[0]||0)+0.3*(m[1]||0)};
+}).sort((a,b)=>b.s-a.s||a.v.length-b.v.length||a.v.localeCompare(b.v));
+function piezasCat(C){if(!C.piezas){C.piezas={};for(const k in C.cat)C.piezas[k]=C.cat[k].map(v=>({v,p:piezasDe(v)}));}return C.piezas;}
+function recortarCatalogo(frase,C){
+  const grams=gramsDe(frase), piezas=piezasCat(C), out={};
   for(const k in C.cat){
-    const lista=C.piezas[k];
+    const lista=piezas[k];
     if(k!=='o'&&k!=='d'&&lista.length<=150){out[k]=C.cat[k];continue;}   // productos, vehículos…: pocos, van completos
-    const sc=lista.map(x=>{
-      const m=grams.map(g=>Math.max(0,...x.p.map(p=>dice(g,p)))).sort((a,b)=>b-a);
-      return {v:x.v,s:(m[0]||0)+0.3*(m[1]||0)};
-    }).sort((a,b)=>b.s-a.s||a.v.length-b.v.length||a.v.localeCompare(b.v));
+    const sc=puntuar(grams,lista);
     const buenos=sc.filter(x=>x.s>=0.45);
     out[k]=(buenos.length>=CAT_MIN?buenos:sc).slice(0,buenos.length>=CAT_MIN?CAT_MAX:CAT_MIN).map(x=>x.v);
   }
@@ -468,12 +472,16 @@ function elegirVoz(){
   VOZ.voz=best;
 }
 if(window.speechSynthesis){elegirVoz();speechSynthesis.addEventListener('voiceschanged',elegirVoz);}
-function hablar(txt){
-  if(!VOZ.sonido||!window.speechSynthesis||!txt) return;
+function hablar(txt,fin){
+  if(!VOZ.sonido||!window.speechSynthesis||!txt){if(fin)setTimeout(fin,300);return;}
   speechSynthesis.cancel();
   const u=new SpeechSynthesisUtterance(txt);
   if(VOZ.voz){u.voice=VOZ.voz;u.lang=VOZ.voz.lang;}else u.lang='es-CO';
   u.rate=1.02;
+  if(fin){   // algunos navegadores no avisan el final de frases largas: respaldo por tiempo
+    let hecho=false; const listo=()=>{if(hecho)return;hecho=true;clearTimeout(t);fin();};
+    const t=setTimeout(listo,txt.length*95+4000); u.onend=listo; u.onerror=listo;
+  }
   speechSynthesis.speak(u);
 }
 const pesos=n=>nf.format(Math.round(n||0))+' pesos';
@@ -493,6 +501,7 @@ function resumenVoz(rows){
 function estadoMic(on,msg){VOZ.oyendo=on;const b=$('mic');b.classList.toggle('on',on);b.setAttribute('aria-pressed',on);b.title=on?'Escuchando… toque para detener':'Consultar por voz';if(msg!==undefined)$('cin').placeholder=msg;}
 function escuchar(){
   if(!SR) return;
+  if(CONV.activa) return VOZ.oyendo?VOZ.rec&&VOZ.rec.stop():escucharConv();
   if(VOZ.oyendo&&VOZ.rec){VOZ.rec.stop();return;}
   if(window.speechSynthesis) speechSynthesis.cancel();
   const rec=new SR(); VOZ.rec=rec;
@@ -508,10 +517,145 @@ function marcarSonido(){const b=$('vozTgl');b.setAttribute('aria-pressed',VOZ.so
 function permisoVoz(ok){
   $('mic').hidden=!(ok&&(window.SpeechRecognition||window.webkitSpeechRecognition));
   $('vozTgl').hidden=!(ok&&window.speechSynthesis);
+  $('convBtn').hidden=!(ok&&(window.SpeechRecognition||window.webkitSpeechRecognition));
 }
 $('mic').onclick=escuchar;
 $('vozTgl').onclick=()=>{VOZ.sonido=!VOZ.sonido;store.set(localStorage,'cf_voz',VOZ.sonido?'1':'0');if(!VOZ.sonido&&window.speechSynthesis)speechSynthesis.cancel();marcarSonido();};
 marcarSonido();
+
+/* ------------------------- Modo conversación -------------------------
+   Charla por voz con Claude Haiku (vía Worker /api/conversa). Claude pide datos con la herramienta
+   buscar_tarifas, que se ejecuta AQUÍ: resuelve los lugares por parecido, filtra las tarifas, las muestra
+   en pantalla y le devuelve a Claude solo un resumen de esas pocas filas (nunca la base completa).
+   Tras cada respuesta hablada el micrófono vuelve a abrirse; "listo" o dos silencios terminan. */
+const CONV={activa:false,msgs:[],silencios:0,ocupado:false};
+const FIN_CONV=/^(listo|gracias|muchas gracias|terminar|termina|salir|chao|adios|eso es todo|ya termine)( gracias| chao)?$/;
+const r1=x=>x==null?null:Math.round(x*10)/10;
+// Lugar dicho → nombre del catálogo (o las opciones si hay duda)
+function resolverLugar(texto,k){
+  const C=catalogoVoz(), sc=puntuar(gramsDe(normFrase(texto)),piezasCat(C)[k]);
+  const b=sc[0], s2=sc[1];
+  if(!b||b.s<0.35) return {opciones:[]};
+  if(b.s>=0.6&&(!s2||s2.s<=b.s-0.12||inCity(s2.v,b.v))) return {v:b.v};
+  return {opciones:sc.filter(x=>x.s>=b.s-0.25).slice(0,4).map(x=>x.v)};
+}
+// Valor de un campo pequeño (producto, vehículo…) entre los disponibles para la ruta
+function resolverCampo(texto,k){
+  const vals=uniq(sub(),k).map(o=>o[0]); if(!vals.length) return {disp:[]};
+  const sc=puntuar(gramsDe(sinon(normFrase(texto))),vals.map(v=>({v,p:piezasDe(v)})));
+  return sc[0]&&sc[0].s>=0.5?{v:sc[0].v}:{disp:vals.slice(0,8)};
+}
+function buscarTarifasTool(inp){
+  inp=inp||{};
+  const o=resolverLugar(String(inp.origen||''),'o'), d=resolverLugar(String(inp.destino||''),'d');
+  if(!o.v||!d.v) return {encontradas:0,
+    origen:o.v||null, opciones_origen:o.v?undefined:o.opciones,
+    destino:d.v||null, opciones_destino:d.v?undefined:d.opciones,
+    nota:(!o.v&&!o.opciones.length)||(!d.v&&!d.opciones.length)?'No encontré ese lugar en las tarifas.':'Hay varios lugares parecidos: pregunte cuál.'};
+  Q={}; Q.O=lugarAQ(o.v,'O','o'); Q.Dd=lugarAQ(d.v,'Dd','d');
+  if(!Q.O||!Q.Dd||!sub().length){const de=lbl(Q.O||o.v),a=lbl(Q.Dd||d.v);Q={};step=0;renderRoute();return {encontradas:0,origen:de,destino:a,nota:'No hay tarifas para esa ruta.'};}
+  const notas=[];
+  for(const [campo,k] of [['producto','m'],['operacion','op'],['vehiculo','ve'],['operador','tr']]){
+    if(!inp[campo]||(k==='tr'&&MOD!=='gen')) continue;
+    const x=resolverCampo(String(inp[campo]),k);
+    if(x.v) Q[k]=x.v; else notas.push(`No hay ${campo} "${inp[campo]}" en esa ruta; disponibles: ${x.disp.join(', ')}.`);
+  }
+  STEPS.forEach(s=>{if(Q[s.k]===undefined) Q[s.k]='*';});
+  step=STEPS.length; renderRoute(); answer();                 // muestra las tarjetas como una consulta normal
+  const rows=sub().sort((a,b)=>(a.fl??0)-(b.fl??0));
+  const u=('pesos '+String(D.unidad||'por tonelada')).replace(/\s+/g,' ').trim();
+  return {
+    modo:MOD==='log'?'Fletes Logitrans':'Fletes Otros OPL', unidad:u,
+    origen:lbl(Q.O), destino:lbl(Q.Dd), encontradas:rows.length,
+    vehiculos_disponibles:uniq(rows,'ve').map(x=>x[0]).slice(0,6), productos_disponibles:uniq(rows,'m').map(x=>x[0]).slice(0,6),
+    nota:notas.join(' ')||undefined,
+    tarifas:rows.slice(0,6).map(r=>{
+      const b=baseCmp(r), mk=mercadoDe(r), cp=competenciaDe(r);
+      return {vehiculo:r.ve, config:r.sc||undefined, producto:r.m, operacion:r.op, operador:r.tr||undefined,
+        cliente:r.cl||r.cd||undefined, flete:r.fl, pago_transportador:r.ft??undefined, km:r.km??undefined, tonelaje:r.ton, vigente_hasta:r.vh,
+        sicetac:sicOk(r)&&r.st>0?{valor:r.st,dif_pct:r1((b.v/r.st-1)*100),base:b.v===r.ft?'pago transportador':'flete'}:undefined,
+        mercado_rndc:mk&&mk.TARIFA_TON>0?{valor:mk.TARIFA_TON,mes:mesTxt(mk.MES_TARIFA),dif_pct:r1((b.v/mk.TARIFA_TON-1)*100)}:undefined,
+        competencia:cp?cp.items.slice(0,3).map(i=>({cementera:i.c,planta:i.p,ultimo:Math.round(i.f||0),mes:mesTxt(i.ult),dif_pct:i.f?r1((b.v/i.f-1)*100):null})):undefined};
+    })};
+}
+function convUI(on){
+  const b=$('convBtn'); b.classList.toggle('on',on); b.setAttribute('aria-pressed',on); b.textContent=on?'Terminar conversación':'Conversar por voz';
+}
+function iniciarConv(){
+  if(CONV.activa) return terminarConv('Conversación terminada.');
+  if(VOZ.oyendo&&VOZ.rec) VOZ.rec.stop();
+  CONV.activa=true; CONV.msgs=[]; CONV.silencios=0; convUI(true);
+  restart();
+  const hola='Modo conversación. Pregúnteme por un flete, por ejemplo: cuánto vale de Rioclaro a Medellín. Diga listo para terminar.';
+  say(`<span class="k">Conversación</span>${esc(hola)}`);
+  track('asistente',{via:'conversa',q:'inicio'});
+  hablar(hola,escucharConv);
+}
+function terminarConv(msg){
+  CONV.activa=false; CONV.ocupado=false; convUI(false);
+  if(VOZ.oyendo&&VOZ.rec) try{VOZ.rec.abort();}catch(e){}
+  estadoMic(false,'Escriba o toque el micrófono…');
+  if(msg){say(esc(msg));hablar(msg);}
+}
+function escucharConv(){
+  if(!CONV.activa||CONV.ocupado||!SR) return;
+  if(window.speechSynthesis) speechSynthesis.cancel();
+  const rec=new SR(); VOZ.rec=rec; rec.lang='es-CO'; rec.interimResults=true; rec.maxAlternatives=1; rec.continuous=false;
+  let final='', fallo=null;
+  rec.onresult=e=>{let tmp='';for(let i=e.resultIndex;i<e.results.length;i++){const t=e.results[i][0].transcript;if(e.results[i].isFinal)final+=t;else tmp+=t;}$('cin').value=(final+tmp).trim();};
+  rec.onerror=e=>{fallo=e.error;};
+  rec.onend=()=>{
+    estadoMic(false); $('cin').value='';
+    if(!CONV.activa) return;
+    const t=final.trim();
+    if(t){CONV.silencios=0;return turnoConv(t);}
+    if(fallo==='not-allowed'||fallo==='service-not-allowed') return terminarConv('Permita el uso del micrófono para conversar.');
+    if(fallo==='network') return terminarConv('El reconocimiento de voz necesita conexión a internet.');
+    if(++CONV.silencios>=2) return terminarConv('No le escuché, terminé la conversación. Toque Conversar por voz cuando quiera seguir.');
+    escucharConv();
+  };
+  try{rec.start();estadoMic(true,'Le escucho… diga “listo” para terminar');}
+  catch(e){estadoMic(false,'Toque el micrófono para hablar');}   // si el navegador exige un toque para volver a escuchar
+}
+// Deja el historial corto (≤ 16 mensajes y ~40 mil caracteres) y empezando en una pregunta de la persona
+function historialConv(){
+  let ms=CONV.msgs.slice();
+  const inicio=()=>ms.length&&ms[0].role==='user'&&typeof ms[0].content==='string';
+  while(ms.length>1&&(ms.length>16||JSON.stringify(ms).length>40000||!inicio())){ms=ms.slice(1);while(ms.length>1&&!inicio())ms=ms.slice(1);}
+  return ms;
+}
+async function turnoConv(texto){
+  const f=normFrase(texto);
+  if(FIN_CONV.test(f)) return terminarConv('Listo, con gusto. Hasta luego.');
+  CONV.ocupado=true;
+  say(`<span class="k">Dijo</span>“${esc(texto)}”`,'u');
+  CONV.msgs.push({role:'user',content:texto.slice(0,600)});
+  const espera=say('<span class="note">Pensando…</span>');
+  try{
+    for(let vuelta=0;vuelta<4;vuelta++){
+      const r=await api('/api/conversa',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mensajes:historialConv()})});
+      const j=await r.json(); const content=Array.isArray(j.content)?j.content:[];
+      if(!CONV.activa) return;
+      CONV.msgs.push({role:'assistant',content:content.length?content:[{type:'text',text:'…'}]});
+      const usos=content.filter(b=>b.type==='tool_use');
+      if(!usos.length||vuelta===3){
+        espera.remove();
+        const txt=content.filter(b=>b.type==='text').map(b=>b.text).join(' ').trim()||'¿Me repite la pregunta?';
+        say(`<span class="k">Asistente</span>${esc(txt)}`);
+        CONV.ocupado=false;
+        return hablar(txt,escucharConv);
+      }
+      CONV.msgs.push({role:'user',content:usos.map(b=>{
+        let res; try{res=b.name==='buscar_tarifas'?buscarTarifasTool(b.input):{error:'herramienta desconocida'};}catch(e){res={error:'No se pudo buscar: '+e.message};}
+        return {type:'tool_result',tool_use_id:b.id,content:JSON.stringify(res).slice(0,7900)};
+      })});
+    }
+  }catch(e){
+    espera.remove();
+    terminarConv(e.status===429?e.message:e.status===503?'El asistente no está disponible en este momento. Intente más tarde.':'No pude seguir la conversación: '+(e.message||'error'));
+  }finally{CONV.ocupado=false;}
+}
+$('convBtn').onclick=iniciarConv;
 
 /* ------------------------- Tabla de tarifas ------------------------- */
 const COLS=[['op','Tipo de operación'],['o','Ciudad origen'],['co','Origen'],['d','Ciudad destino'],['cl','Cliente / sucursal'],['m','Tipo de producto'],['ve','Tipo de vehículo'],['ton','Tonelaje'],['sc','SICETAC'],['km','Km',1],['fl','Flete',1,1],['stv','Flete SICETAC',1,1],['ft','Pago transportador',1,1],['pi','% Interm.',1],['vi','Intermediación',1,1],['tr','Operador'],['vh','Vigente hasta'],['ob','Observaciones']];
