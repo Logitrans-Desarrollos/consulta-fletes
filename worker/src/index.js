@@ -31,6 +31,11 @@
       los mensajes. A Claude llegan las pocas tarifas que la persona consulta
       (no la base completa). Solo para ASISTENTE_CORREOS, con el mismo límite.
 
+   7. Conversación de una sola llamada (POST /api/interpreta): recibe la frase y la
+      consulta anterior y devuelve solo los datos ordenados. La página busca y
+      muestra las tarifas; a Claude no llega ninguna. Reemplaza a /api/conversa,
+      que se conserva mientras haya páginas abiertas con la versión anterior.
+
    Variables (Settings → Variables and Secrets):
      AUTH0_DOMAIN     ej. logitrans-fletes.us.auth0.com           (texto)
      AUTH0_AUDIENCE   ej. https://api.consulta-fletes              (texto)
@@ -100,6 +105,8 @@ export default {
           return await entregar(env, 'mercadoSeries', allowed);
         case 'GET /api/competencia':             // fletes de la competencia por cementera (204 si aún no se publican)
           return await entregar(env, 'competencia', allowed);
+        case 'POST /api/interpreta':
+          return await interpreta(req, env, user, allowed);
         case 'POST /api/conversa':
           return await conversa(req, env, user, allowed);
         case 'POST /api/asistente':
@@ -447,7 +454,99 @@ async function asistente(req, env, user, allowed) {
   return json({ filtros, via: 'ia' }, 200, allowed);
 }
 
-/* ---------- Modo conversación ---------- */
+/* ---------- Conversación de una sola llamada ---------- */
+const CAMPOS_CONS = ['origen', 'destino', 'producto', 'operacion', 'vehiculo', 'operador'];
+const INSTR_INTERPRETA = [
+  'Interpretas consultas de fletes de transporte de carga en Colombia. La persona habla por voz y la transcripción puede traer errores.',
+  'Devuelves la consulta completa que la persona quiere ver ahora. Una página busca las tarifas con esos datos.',
+  'Reglas:',
+  '- CONSULTA ANTERIOR es lo que ya estaba en pantalla. Si la frase solo cambia o completa algo ("y en dobletroque", "y hacia Bogotá", "el origen es Rioclaro"), copia igual los demás datos anteriores.',
+  '- Si la frase dice una ruta nueva con origen y destino, empieza de cero: no conserves producto, operación, vehículo ni operador anteriores.',
+  '- Si pide quitar un filtro ("en cualquier vehículo", "todos los productos"), devuelve null en ese dato.',
+  '- Si pregunta por competencia, mercado, SICETAC, precio o la más barata sin decir otra ruta, devuelve la consulta anterior igual: la página ya muestra esas comparaciones.',
+  '- Corrige lo mal oído al lugar o palabra más probable: "río claro" o "pero claro" es Rioclaro; "tlakumula", "tracto mula" o "mula" es tractomula; "doyle troque" es dobletroque; "enchacado" es ensacado. SEDES FRECUENTES ayuda a reconocer nombres; el destino puede ser cualquier ciudad, cliente o sede.',
+  '- origen y destino: solo el nombre del lugar. Agrega "planta", "CD" o "acopio" únicamente si la persona lo dijo. No lo adivines.',
+  '- producto: "empacado" (también ensacado, en sacos o en bultos), "granel", "mortero", "cal", "agregados" u otro que diga. operacion: "venta" o "transferencia". vehiculo: "tractomula", "dobletroque", "sencillo", "turbo" u otro que diga. operador: empresa transportadora.',
+  '- Lo que no se haya dicho ni esté en la consulta anterior va en null.',
+  '- tema: "otro" solo si la frase no tiene que ver con fletes, rutas o tarifas; en los demás casos "flete".',
+].join('\n');
+const ESQUEMA_INTERPRETA = (() => {
+  const props = { tema: { type: 'string', enum: ['flete', 'otro'] } };
+  for (const k of CAMPOS_CONS) props[k] = { anyOf: [{ type: 'string' }, { type: 'null' }] };
+  return { type: 'object', properties: props, required: Object.keys(props), additionalProperties: false };
+})();
+const textoCorto = (v, n) => typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : '';
+
+async function interpreta(req, env, user, allowed) {
+  if (!vozPermitida(env, user)) throw new HttpError(403, 'La búsqueda por voz no está habilitada para su usuario.');
+  if (Number(req.headers.get('Content-Length') || 0) > 20_000) throw new HttpError(413, 'Solicitud demasiado grande.');
+  let body;
+  try { body = JSON.parse((await req.text()).slice(0, 20_000)); } catch { throw new HttpError(400, 'JSON inválido.'); }
+  const texto = textoCorto(body && body.texto, 300);
+  if (texto.length < 2) throw new HttpError(400, 'Frase vacía.');
+  const previo = {};
+  for (const k of CAMPOS_CONS) previo[k] = textoCorto(body.previo && body.previo[k], 160) || null;
+  const lugares = [...new Set((Array.isArray(body.lugares) ? body.lugares : []).slice(0, 40).map(v => textoCorto(v, 80)).filter(Boolean))].sort();
+  const hayPrevio = CAMPOS_CONS.some(k => previo[k]);
+  const clave = await sha256hex(['interpreta1', normFrase(texto), JSON.stringify(previo), lugares.join('|')].join('\n'));
+
+  if (env.DB) {
+    if (!tablaAsistente) {
+      await env.DB.prepare('CREATE TABLE IF NOT EXISTS asistente_cache (k TEXT PRIMARY KEY, r TEXT NOT NULL, t TEXT NOT NULL)').run();
+      tablaAsistente = true;
+    }
+    const hit = await env.DB.prepare('SELECT r FROM asistente_cache WHERE k = ?1').bind(clave).first();
+    if (hit) return json({ consulta: JSON.parse(hit.r), via: 'cache' }, 200, allowed);
+  }
+  if (!env.ANTHROPIC_API_KEY) throw new HttpError(503, 'El asistente con IA aún no está configurado.');
+  if (env.DB) {
+    const limite = parseInt(env.ASISTENTE_LIMITE_DIA || '', 10) || LIMITE_DIA_DEF;
+    const desde = new Date(Date.now() - 864e5).toISOString();
+    const c = await env.DB.prepare("SELECT COUNT(*) AS n FROM eventos WHERE e = 'asistente_ia' AND sub = ?1 AND t >= ?2").bind(user.sub, desde).first();
+    if (c && c.n >= limite) throw new HttpError(429, `Llegó al límite de ${limite} consultas con IA en 24 horas.`);
+  }
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2026-10-21' },
+    body: JSON.stringify({
+      model: MODELO_ASISTENTE,
+      max_tokens: 400,
+      thinking: { type: 'disabled' },
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: ESQUEMA_INTERPRETA } },
+      system: INSTR_INTERPRETA + (lugares.length ? '\n\nSEDES FRECUENTES: ' + lugares.join('; ') : ''),
+      messages: [{ role: 'user', content: `CONSULTA ANTERIOR: ${hayPrevio ? JSON.stringify(previo) : 'ninguna'}\nFRASE: ${texto}` }],
+    }),
+  });
+  if (r.status === 429 || r.status === 529 || r.status >= 500) throw new HttpError(503, 'El asistente está ocupado. Intente de nuevo en un momento.');
+  if (!r.ok) {
+    const e = await r.text().catch(() => '');
+    console.error('Claude', r.status, e.slice(0, 300));
+    throw new HttpError(502, 'El asistente no pudo procesar la frase.');
+  }
+  const m = await r.json();
+  let out = null;
+  if (m.stop_reason === 'end_turn') {
+    const t = (m.content || []).find(b => b.type === 'text');
+    try { out = JSON.parse(t ? t.text : ''); } catch { out = null; }
+  }
+  const consulta = { tema: out && out.tema === 'otro' ? 'otro' : 'flete' };
+  for (const k of CAMPOS_CONS) consulta[k] = textoCorto(out && out[k], 160) || null;
+  if (env.DB) {
+    const u = m.usage || {};
+    const det = JSON.stringify({ q: 'conv: ' + texto.slice(0, 110), ti: u.input_tokens || 0, tc: u.cache_read_input_tokens || 0, tw: u.cache_creation_input_tokens || 0, to: u.output_tokens || 0 });
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO eventos (t, e, sub, email, nombre, perfil, datos) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)')
+        .bind(new Date().toISOString(), 'asistente_ia', user.sub, user.email, user.name, user.perfil, det),
+      ...(out && (consulta.origen || consulta.destino)
+        ? [env.DB.prepare('INSERT OR REPLACE INTO asistente_cache (k, r, t) VALUES (?1, ?2, ?3)').bind(clave, JSON.stringify(consulta), new Date().toISOString())]
+        : []),
+    ]);
+  }
+  if (!out) throw new HttpError(502, 'El asistente no pudo procesar la frase.');
+  return json({ consulta, via: 'ia' }, 200, allowed);
+}
+
+/* ---------- Modo conversación (versión anterior de la página) ---------- */
 const INSTR_CONV = [
   'Eres el asistente de voz de la página Consulta de Fletes de Logitrans (transporte de carga en Colombia).',
   'La persona te habla por voz y tu respuesta se lee en voz alta:',
